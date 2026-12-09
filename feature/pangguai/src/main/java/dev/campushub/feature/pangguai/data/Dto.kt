@@ -95,6 +95,8 @@ data class GoodsDetail(
     val isReserve: Int = 0,
     @Serializable(with = LenientBoolean::class)
     val supportAppUserFinish: Boolean = false,
+    /** 业务线标识，启动接口 /trade/order/start 需要（实测吹风机为 101）。 */
+    val tradeMain: Int = 0,
     val imei: String? = null,
     val deviceId: Long? = null,
     val machineId: String? = null,

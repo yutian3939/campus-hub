@@ -97,6 +97,8 @@ data class DeviceSnapshot(
     val payTypes: List<Int>,
     /** ★ 是否需要 BLE 近场启动 */
     val needsBle: Boolean,
+    /** tradeMain：启动接口要传的业务线标识 */
+    val tradeMain: Int,
     val shopId: String?,
     val orgId: Long?,
     val imei: String?,
@@ -142,7 +144,9 @@ fun GoodsDetail.toSnapshot(): DeviceSnapshot = DeviceSnapshot(
     state = toState(),
     remainMinutes = remainTime,
     payTypes = payTypes,
+    // isBluetooth 表示"离线时可走蓝牙兜底"，不代表在线时也要蓝牙
     needsBle = needsBle,
+    tradeMain = tradeMain,
     shopId = shopId,
     orgId = orgId,
     imei = imei,

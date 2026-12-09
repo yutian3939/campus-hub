@@ -39,8 +39,18 @@
 ```bash
 git clone <repo-url> && cd campus-hub
 cp local.properties.example local.properties   # 填 Android SDK 路径
-./gradlew :app:assembleDebug
+./gradlew :app:assembleRelease
 ```
+
+产物 `app/build/outputs/apk/release/app-release.apk` **已签名、可直接安装**。
+
+### 关于签名
+
+仓库里带了一把**共享密钥**（`signing/campus-hub-shared.jks`），
+所有人用它签出的 APK **签名一致，可以互相覆盖安装** —— 不会因为换了打的人就要卸载重装。
+
+代价是：任何能看到这个仓库的人都能签出「你的手机认可的更新」。
+个人自用没问题，**正式上架必须换私有密钥**。详见 [signing/README.md](signing/README.md)。
 
 详见 [docs/BUILD.md](docs/BUILD.md)。
 

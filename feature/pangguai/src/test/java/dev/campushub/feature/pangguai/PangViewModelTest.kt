@@ -16,6 +16,7 @@ import dev.campushub.feature.pangguai.domain.toSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -100,8 +101,12 @@ class PangViewModelTest {
             payType: Int,
         ): StartOutcome {
             startCalls++
-            // 真实实现里 needsBle 的设备直接返回 NeedsBle，不发 HTTP
-            return if (snapshot.needsBle) StartOutcome.NeedsBle else startOutcome
+            // 与真实实现一致：只有「离线 + 蓝牙设备」才需要近场兜底
+            return if (snapshot.state == DeviceState.Offline && snapshot.needsBle) {
+                StartOutcome.NeedsBle
+            } else {
+                startOutcome
+            }
         }
 
         override suspend fun reportBleResult(orderNo: String, success: Boolean) = ApiResult.Ok(Unit)
@@ -144,9 +149,19 @@ class PangViewModelTest {
         assertTrue("这台设备应标记为需要 BLE", vm.state.value.device!!.needsBle)
     }
 
+    /**
+     * 在线设备支付后应当**直接启动**。
+     *
+     * 这是对早期错误结论的回归测试：之前误以为 isBluetooth=1 就必须
+     * 让用户走到机器旁。实际反编译显示，只有设备离线时才检查蓝牙，
+     * 在线设备付完款由服务端直接下发启动 —— 与用户实际体验一致。
+     *
+     * 注意：不能在这里用 advanceUntilIdle()，它会把倒计时循环一路跑完，
+     * remainingSeconds 归零。这里只推进到启动完成即可。
+     */
     @Test
-    fun `BLE 设备支付后进入 NeedsBle 而不是 Running`() = runTest(dispatcher) {
-        val repo = FakeRepo(bleDevice = true)
+    fun `在线设备支付后直接启动并进入倒计时`() = runTest(dispatcher) {
+        val repo = FakeRepo(bleDevice = true, startOutcome = StartOutcome.Started)
         val vm = PangViewModel(repo)
         vm.prepareReadyState()
         advanceUntilIdle()
@@ -155,15 +170,43 @@ class PangViewModelTest {
         advanceUntilIdle()
 
         vm.placeOrderAndPay()
+        // 推进到"支付完成 + 启动完成"，但不要跑完整个倒计时
+        advanceTimeBy(3_000)
+
+        assertEquals(
+            "在线设备不应该停在蓝牙引导页",
+            dev.campushub.feature.pangguai.ui.Step.Running,
+            vm.state.value.step,
+        )
+        assertEquals(1, repo.startCalls)
+        assertTrue(
+            "应开始倒计时，实际 remainingSeconds=${vm.state.value.remainingSeconds}",
+            vm.state.value.remainingSeconds > 0,
+        )
+    }
+
+    /** 离线 + 蓝牙设备：才需要近场兜底。 */
+    @Test
+    fun `离线蓝牙设备才进入 NeedsBle`() = runTest(dispatcher) {
+        val repo = object : PangRepository by FakeRepo(bleDevice = true) {
+            override suspend fun resolveDevice(field: String, value: String): ApiResult<DeviceSnapshot> =
+                ApiResult.Ok<DeviceSnapshot>(buildOfflineSnapshot())
+        }
+        val vm = PangViewModel(repo)
+        vm.prepareReadyState()
+        advanceUntilIdle()
+        vm.onScanned("SN", "865403068317270")
         advanceUntilIdle()
 
-        // 关键断言：不能显示"已启动"
+        assertEquals(DeviceState.Offline, vm.state.value.device?.state)
+
+        vm.placeOrderAndPay()
+        advanceUntilIdle()
+
         assertEquals(
-            "BLE 设备必须停在引导页",
             dev.campushub.feature.pangguai.ui.Step.NeedsBle,
             vm.state.value.step,
         )
-        assertEquals("应只发一次启动请求", 1, repo.startCalls)
     }
 
     @Test
@@ -249,4 +292,24 @@ private fun buildSnapshot(ble: Boolean): DeviceSnapshot =
         shopId = "shop-1",
         orgId = 200082921L,
         imei = "865403068317270",
+        tradeMain = 101,
+    ).toSnapshot()
+
+/** 离线设备（deviceErrorCode=4204），用于验证蓝牙兜底分支。 */
+private fun buildOfflineSnapshot(): DeviceSnapshot =
+    GoodsDetail(
+        goodsId = 1100689508L,
+        name = "4楼右边",
+        categoryCode = "03",
+        categoryName = "吹风机",
+        orgName = "南四栋",
+        payTypes = listOf(1, 2, 6),
+        payment = "before",
+        deviceErrorCode = "4204",
+        remainTime = 0,
+        isBluetooth = 1,
+        shopId = "shop-1",
+        orgId = 200082921L,
+        imei = "865403068317270",
+        tradeMain = 101,
     ).toSnapshot()

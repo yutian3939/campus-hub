@@ -15,8 +15,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -63,6 +64,7 @@ import dev.campushub.feature.pangguai.domain.DeviceState
 fun PangScreen(
     viewModel: PangViewModel,
     onScan: () -> Unit,
+    onLogout: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -90,6 +92,9 @@ fun PangScreen(
                     if (state.step != Step.Login) {
                         IconButton(onClick = { viewModel.loadOrders() }) {
                             Icon(Icons.Default.Refresh, contentDescription = "刷新订单")
+                        }
+                        IconButton(onClick = onLogout) {
+                            Icon(Icons.Default.Logout, contentDescription = "退出登录")
                         }
                     }
                 },
@@ -353,16 +358,18 @@ private fun ReadyPane(
         }
     }
 
-    // ★ 提前告知物理约束，别让用户以为点完就出风
-    if (state.device?.needsBle == true) {
+    // 只有离线设备才需要提前告知"靠近机器"；在线设备支付完就启动了
+    if (state.device?.needsBle == true &&
+        state.device?.state == DeviceState.Offline
+    ) {
         SectionBlock {
             Text(
-                "这台设备需要手机靠近后才能启动",
+                "这台设备当前离线",
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
             )
             Text(
-                "付款后会引导你走到吹风机旁边，用它上面的感应区配合手机完成启动。",
+                "付款后需要你走到吹风机旁边，用蓝牙完成启动。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -460,18 +467,18 @@ private fun AwaitStartPane(state: PangUiState, viewModel: PangViewModel) {
 }
 
 /**
- * BLE 引导页。
+ * 离线设备的蓝牙兜底页。
  *
- * 这一屏是产品诚实的核心：明确告诉用户"还需要你走到机器旁"，
- * 而不是假装已经启动。
+ * 这只在「设备离线」时出现，不是常规路径 ——
+ * 在线设备支付后由服务端直接下发启动，用户不需要做任何额外动作。
  */
 @Composable
 private fun NeedsBlePane(state: PangUiState, viewModel: PangViewModel) {
     CampusCard {
-        Text("请走到吹风机旁边", style = MaterialTheme.typography.titleLarge)
+        Text("这台设备离线了", style = MaterialTheme.typography.titleLarge)
         Text(
-            "这台设备的启动指令必须由手机通过蓝牙直接发给机器，" +
-                "网络请求无法代替。站到机器前（3 米内）后点下面的按钮。",
+            "服务端联系不上机器，只能用蓝牙近距离下发启动指令。" +
+                "请走到吹风机旁边（3 米内），打开手机蓝牙后重试。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -479,21 +486,25 @@ private fun NeedsBlePane(state: PangUiState, viewModel: PangViewModel) {
         SectionBlock {
             Text("步骤", style = MaterialTheme.typography.labelLarge)
             Text("1. 打开手机蓝牙", style = MaterialTheme.typography.bodyMedium)
-            Text("2. 拉住吹风机上的开关，让它进入待机闪烁", style = MaterialTheme.typography.bodyMedium)
-            Text("3. 点下面的按钮完成配网启动", style = MaterialTheme.typography.bodyMedium)
+            Text("2. 站到机器旁，让它进入待机闪烁", style = MaterialTheme.typography.bodyMedium)
+            Text("3. 点下面按钮完成启动", style = MaterialTheme.typography.bodyMedium)
         }
 
         Button(
-            onClick = { viewModel.onBleFailed("蓝牙启动尚未实现，见 docs/protocol/pang-guai.md §9") },
+            onClick = { viewModel.startDevice() },
+            enabled = !state.busy,
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(CampusTokens.RadiusButton),
         ) {
-            Text("连接设备")
+            if (state.busy) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            } else {
+                Text("重试启动")
+            }
         }
 
         Text(
-            "当前版本蓝牙启动还在开发中。你也可以打开官方小程序，" +
-                "用刚才的订单完成启动，费用不会重复收。",
+            "如果还是不行，可以打开官方小程序用这笔订单完成启动，费用不会重复收。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,

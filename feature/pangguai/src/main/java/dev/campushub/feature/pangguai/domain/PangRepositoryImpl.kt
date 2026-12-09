@@ -110,24 +110,65 @@ class PangRepositoryImpl(
         return false
     }
 
+    /**
+     * 启动设备。
+     *
+     * ## 关键语义（2026-12-09 修正）
+     *
+     * 之前误以为 `isBluetooth=1` 就必须走蓝牙 —— **是错的**。
+     * 反编译 `AfterPayUseAct` 的"点击启动"分支：
+     *
+     * ```kotlin
+     * if (mOffline == true) {                 // 只有离线才检查蓝牙
+     *     if (isBluetooth == 1) {
+     *         if (!BleHelper.isConnected()) { toast(...); return }
+     *     }
+     * }
+     * popShop(...)   // 在线设备一律云端启动
+     * ```
+     *
+     * 所以主路径是 [start] 走云端；只有设备离线时才需要 [StartOutcome.NeedsBle]
+     * 让用户靠近机器用蓝牙兜底。
+     */
     override suspend fun start(
         snapshot: DeviceSnapshot,
         orderNo: String,
         payType: Int,
     ): StartOutcome {
-        // ★ 硬件约束：isBluetooth=1 的设备只能近场启动，HTTP 做不到
-        if (snapshot.needsBle) return StartOutcome.NeedsBle
+        // 设备离线 + 走蓝牙方案的机器，才需要近场兜底
+        if (snapshot.state == DeviceState.Offline && snapshot.needsBle) {
+            return StartOutcome.NeedsBle
+        }
 
-        val r = api.startOrder(orderNo, payType)
+        val shopId = snapshot.shopId
+        val goodsId = snapshot.goodsId.toString()
+        if (shopId.isNullOrBlank()) {
+            return StartOutcome.Failed("设备信息里缺少 shopId，无法发起启动")
+        }
+
+        val r = api.startOrder(
+            shopId = shopId,
+            goodsId = goodsId,
+            tradeMain = snapshot.tradeMain,
+            orderNo = orderNo,
+        )
         if (r !is ApiResult.Ok) {
             return StartOutcome.Failed(
                 (r as? ApiResult.ApiError)?.message ?: "启动请求失败",
             )
         }
-        val msgId = r.data.messageId
-            ?: return StartOutcome.Failed("启动返回里没有 messageId")
 
-        // 服务端异步下发，需要轮询确认
+        val msgId = r.data.messageId
+        // 有些返回直接给状态而不给 messageId，此时以"有 orderId"视为已下发
+        if (msgId.isNullOrBlank()) {
+            return if (!r.data.effectiveOrderId.isNullOrBlank()) {
+                StartOutcome.Started
+            } else {
+                StartOutcome.Failed("启动返回里既没有 messageId 也没有订单号")
+            }
+        }
+
+        // 服务端异步下发，轮询确认
         repeat(START_POLL_TIMES) {
             val ok = api.machineSync(msgId)
             if (ok is ApiResult.Ok && ok.data) return StartOutcome.Started

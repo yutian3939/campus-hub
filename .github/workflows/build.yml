@@ -52,6 +52,18 @@ jobs:
         if: steps.probe.outputs.present == 'true'
         run: ./gradlew :app:assembleDebug --no-daemon
 
+      # 共享密钥已在仓库内，CI 可以直接出「已签名、可覆盖安装」的包
+      - name: Assemble signed release
+        if: steps.probe.outputs.present == 'true'
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Verify signature
+        if: steps.probe.outputs.present == 'true'
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
+          "$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs "$APK"
+
       - name: Upload debug apk
         if: steps.probe.outputs.present == 'true'
         uses: actions/upload-artifact@v5
@@ -60,6 +72,15 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Upload signed release apk
+        if: steps.probe.outputs.present == 'true'
+        uses: actions/upload-artifact@v5
+        with:
+          name: app-release-signed
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: warn
+          retention-days: 30
 
   docs:
     name: Docs sanity

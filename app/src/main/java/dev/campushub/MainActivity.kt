@@ -32,6 +32,12 @@ class MainActivity : ComponentActivity() {
 
         val container = (application as CampusApp).container
 
+        // 调试用：adb 传入 token，省去每次手输验证码。
+        // 正式流程不受影响 —— 不传这个 extra 就走短信登录。
+        intent?.getStringExtra(EXTRA_DEBUG_TOKEN)?.takeIf { it.isNotBlank() }?.let {
+            container.pangToken = it
+        }
+
         setContent {
             CampusHubTheme {
                 Surface(
@@ -43,6 +49,10 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    private companion object {
+        const val EXTRA_DEBUG_TOKEN = "pang_token"
+    }
 }
 
 @Composable
@@ -53,7 +63,10 @@ private fun AppRoot(container: AppContainer) {
         factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                PangViewModel(container.pangRepository) as T
+                PangViewModel(
+                    repo = container.pangRepository,
+                    initialLoggedIn = container.hasPangSession,
+                ) as T
         },
     )
 
@@ -61,6 +74,10 @@ private fun AppRoot(container: AppContainer) {
         PangScreen(
             viewModel = pangVm,
             onScan = { scanning = true },
+            onLogout = {
+                container.logoutPang()
+                pangVm.onLoggedOut()
+            },
         )
 
         if (scanning) {

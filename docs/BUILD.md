@@ -225,30 +225,61 @@ PANG_TOKEN=xxx node scripts/verify-pang.cjs
 
 ## 7. 发布
 
-### 7.1 签名
+### 7.1 签名策略（重要）
 
-`keystore.properties`（**不要提交**）：
+本项目**在仓库里放了一把共享密钥** `signing/campus-hub-shared.jks`，
+目的是让所有人打出来的 APK 签名一致、能互相**覆盖安装**。
 
-```properties
-storeFile=../keystore/campushub.jks
-storePassword=***
-keyAlias=campushub
-keyPassword=***
+Android 的规则是：只有「同包名 + 同签名证书」才允许覆盖安装。
+如果每人自己生成密钥，那么装 A 的包之前必须先卸载 B 的包 —— 数据全丢。
+
+优先级（构建脚本自动判断）：
+
+| 顺序 | 来源 | 用途 |
+|---|---|---|
+| 1 | `keystore.properties`（不入库） | 想正式发布时用自己的私有密钥 |
+| 2 | `signing/campus-hub-shared.jks`（入库） | 默认，协作者与 CI 都用它 |
+| 3 | 都没有 | 产出 unsigned 包，仅能分析不能安装 |
+
+⚠️ **共享密钥意味着任何能看到仓库的人都能签出「你手机认可的合法更新」**。
+个人自用/小范围分发没问题，但**绝不能上架应用商店**。
+完整安全边界与更换方法见 [signing/README.md](../signing/README.md)。
+
+### 7.2 版本号
+
+`versionCode` 由 **git 提交数** 推导（`1000 + commitCount`），保证新构建能覆盖旧构建。
+从旧 commit 构建出来的包版本号更小，覆盖不了新包 —— 这是预期行为。
+
+需要强制指定时：
+
+```bash
+./gradlew :app:assembleRelease -PversionCodeOverride=12345
 ```
 
-`app/build.gradle.kts` 里读取；文件不存在时降级为不签名（仅 debug 可用）。
+`versionName`（如 `0.1.0`）需手动在 `app/build.gradle.kts` 里改。
 
-### 7.2 打包
+### 7.3 打包
 
 ```bash
 ./gradlew :app:assembleRelease
-# app/build/outputs/apk/release/app-release.apk
+# app/build/outputs/apk/release/app-release.apk（已签名）
 ```
 
 R8 默认开启。三家的 Dto 需要 `@Serializable`，kotlinx.serialization 会自动保留，
 但 Retrofit 接口的泛型需要保留签名——`proguard-rules.pro` 里已配好。
 
-### 7.3 体积
+### 7.4 覆盖安装
+
+debug 与 release **同包名、同签名**，可以直接互相覆盖：
+
+```bash
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+若要并行安装两个版本方便对比，把 `app/build.gradle.kts` 里
+`applicationIdSuffix = ".debug"` 打开即可（包名变成 `dev.campushub.debug`）。
+
+### 7.5 体积
 
 目标 ≤ 25 MB。控制手段：
 - 不打包中文字体

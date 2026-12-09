@@ -3,12 +3,17 @@
 build/
 */build/
 !gradle/wrapper/gradle-wrapper.jar
+
+# 本地配置与私有签名（绝不入库）
 local.properties
 keystore.properties
+keystore/
 *.jks
 *.keystore
-captures/
-.navigation/
+*.p12
+
+# 例外：仓库内的共享签名密钥，故意提交（见 signing/README.md）
+!signing/campus-hub-shared.jks
 
 # IDE
 .idea/

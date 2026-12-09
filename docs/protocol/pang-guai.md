@@ -145,22 +145,60 @@ base64 解码后作为字段值。
 }
 ```
 
-### 4.1 `isBluetooth: 1` 的含义
+### 4.1 `isBluetooth: 1` 的真实含义（★ 2026-12-09 修正）
 
-**起机指令必须经手机蓝牙下发**：
+**早期结论是错的。** 之前判断为"起机必须用蓝牙"，实际反编译 `AfterPayUseAct`
+的「点击启动」分支后，字节码是这样的：
 
 ```
-POST /machine/encryption/cmd   → 返回 bleCmd
-        ↓
-BLE 写特征值（分帧）
-        ↓
-POST /machine/bluetooth/report   回传执行结果
+0865  invoke-direct AfterPayUseAct.getMOffline():Z
+0869  if-eqz v0, 0882       ; if (mOffline == false) goto 0882
+086d  invoke-virtual LockingAct$Companion.isBluetooth():I
+0872  if-ne v0, v2, 0882    ; if (isBluetooth != 1) goto 0882
+0876  invoke-virtual BleHelper.isConnected():Z
+087a  if-nez v0, 0882       ; if (isConnected) goto 0882
+087c  const-string "蓝牙连接失败,请点击下面提示连接后使用"
+087e  invoke-static ToastKxtKt.toast(...)
+0881  return                 ; ★ 唯一的中止点
+0882  invoke-static AfterPayVm.popShop(...)   ; 云端启动
 ```
 
-配合 `communication: "serial"`，说明这台设备是通过**串口**挂在网关上的，
-蓝牙是它的近场控制通道。
+等价代码：
 
-**结论：不能纯远程启动。** 这是硬件设计，不是实现缺陷。
+```kotlin
+if (mOffline == true) {              // 只有设备离线时才检查蓝牙
+    if (isBluetooth == 1) {          // 且这台设备支持蓝牙兜底
+        if (!BleHelper.isConnected()) {
+            toast("蓝牙连接失败")
+            return                    // 唯一会中止的地方
+        }
+    }
+}
+// 其余全部情况都走云端启动：
+//   在线设备（mOffline == false）
+//   离线但不支持蓝牙的机型
+popShop(shopId, goodsId, tradeMain, ...)
+```
+
+**结论**：`isBluetooth: 1` 表示「设备离线时可用蓝牙做近场兜底」，
+**不是**「在线使用也必须蓝牙」。在线设备付完款由服务端直接下发启动，
+这与用户的真实体验一致（付款完成吹风机立刻转）。
+
+因此本项目的实现：
+
+- **主路径**：支付成功后调 `/trade/order/start` 云端启动 → 轮询 `/machine/sync`
+- **兜底路径**：仅当 `deviceErrorCode == "4204"`（离线）**且** `isBluetooth == 1`
+  时，才提示用户走到机器旁用蓝牙
+
+启动相关接口：
+
+| 接口 | 用途 |
+|---|---|
+| `POST /trade/order/start` | **主启动**，参数 `shopId` / `goodsId` / `tradeMain` / `orderNo` |
+| `POST /machine/sync` | 轮询启动结果，返回 `true` 即已启动 |
+| `POST /machine/device_is_start` | 查询设备是否在运行 |
+| `POST /machine/encryption/cmd` | 离线兜底：取 `bleCmd` |
+| `POST /machine/bluetooth/report` | 离线兜底：回报蓝牙下发结果 |
 
 ---
 

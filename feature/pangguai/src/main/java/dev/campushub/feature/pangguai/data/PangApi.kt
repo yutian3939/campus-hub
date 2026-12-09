@@ -155,11 +155,31 @@ class PangApi(private val client: PangClient) {
     // ------------------------------------------------------------ 启动
 
     /**
-     * 云端启动设备。
+     * 云端启动设备。**这是主路径，绝大多数情况都能用。**
      *
-     * 只对 `isBluetooth == 0` 的设备有效。返回 messageId 后要轮询 [machineSync]。
+     * 逆向自 `AfterPayUseAct` 的"点击启动"分支：
+     * 只有「设备离线 且 isBluetooth==1 且 蓝牙未连接」时才中止并提示；
+     * 其余情况（包括在线设备）全部走这里由服务端下发启动。
+     *
+     * 返回 messageId 后要轮询 [machineSync] 确认真的启动了。
      */
-    suspend fun startOrder(orderNo: String, payType: Int) =
+    suspend fun startOrder(
+        shopId: String,
+        goodsId: String,
+        tradeMain: Int,
+        orderNo: String,
+    ) = client.post(
+        path = "/trade/order/start",
+        form = buildMap {
+            put("shopId", shopId)
+            put("goodsId", goodsId)
+            put("tradeMain", tradeMain.toString())
+            put("orderNo", orderNo)
+        },
+    ) { json.decodeFromString<TradeCreated>(it) }
+
+    /** 兼容旧调用：按订单号启动。 */
+    suspend fun startOrderByOrderNo(orderNo: String, payType: Int) =
         client.post(
             path = "/order/sync",
             form = mapOf("orderNo" to orderNo, "payType" to payType.toString()),
@@ -171,11 +191,18 @@ class PangApi(private val client: PangClient) {
             it.trim().toBooleanStrictOrNull() ?: (it.contains("true"))
         }
 
+    /** 设备是否已启动（离线兜底前用来判断状态）。 */
+    suspend fun deviceStartStatus(orderNo: String) =
+        client.post(
+            path = "/machine/device_is_start",
+            form = mapOf("orderNo" to orderNo),
+        ) { json.decodeFromString<Any>(it) }
+
     /**
-     * BLE 设备取启动指令。
+     * BLE 兜底：设备**离线**时才用得上。
      *
-     * ⚠️ 返回的 bleCmd 格式**尚未验证**（见 docs/protocol/pang-guai.md §9）。
-     * 拿到后需要通过 [dev.campushub.core.ble] 写进 GATT。
+     * ⚠️ 返回的 bleCmd 格式尚未验证（见 docs/protocol/pang-guai.md §9）。
+     * 在线设备不需要走这条路。
      */
     suspend fun encryptionCmd(orderNo: String) =
         client.post(
@@ -183,7 +210,7 @@ class PangApi(private val client: PangClient) {
             form = mapOf("orderNo" to orderNo),
         ) { json.decodeFromString<BleCmdResult>(it) }
 
-    /** BLE 下发结果回报。 */
+    /** BLE 下发结果回报（仅离线兜底路径使用）。 */
     suspend fun reportBluetoothSuccess(orderNo: String, success: Boolean) =
         client.post(
             path = "/machine/bluetooth/report",

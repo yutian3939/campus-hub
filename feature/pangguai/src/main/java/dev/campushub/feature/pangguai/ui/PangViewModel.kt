@@ -66,7 +66,11 @@ sealed interface Step {
     /** 已支付，等待启动 */
     data object AwaitStart : Step
 
-    /** 需要 BLE 近场启动 —— 必须显式告知用户去机器旁 */
+    /**
+     * 设备离线，需要用户靠近机器用蓝牙兜底。
+     *
+     * 注意：这不是主路径。在线设备支付后直接云端启动，见 [PangRepository.start]。
+     */
     data object NeedsBle : Step
 
     /** 正在使用，倒计时 */
@@ -81,9 +85,13 @@ sealed interface Step {
  */
 class PangViewModel(
     private val repo: PangRepository,
+    /** 启动时是否已有登录态；有就直接进扫码页。 */
+    initialLoggedIn: Boolean = false,
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(PangUiState())
+    private val _state = MutableStateFlow(
+        PangUiState(step = if (initialLoggedIn) Step.Idle else Step.Login),
+    )
     val state: StateFlow<PangUiState> = _state.asStateFlow()
 
     /** 记录已支付但未启动的订单，防止重复下单。 */
@@ -107,6 +115,22 @@ class PangViewModel(
     fun onUnsupportedVendor(name: String) {
         _state.update {
             it.copy(error = "这是 $name 的设备，该品类还没有接入")
+        }
+    }
+
+    /** 退出登录，回到登录页。 */
+    fun onLoggedOut() {
+        pendingOrderNo = null
+        pendingPayType = null
+        _state.update {
+            it.copy(
+                step = Step.Login,
+                device = null,
+                orders = emptyList(),
+                phone = "",
+                smsCode = "",
+                error = null,
+            )
         }
     }
 
@@ -342,7 +366,7 @@ class PangViewModel(
                     }
                     startCountdown(s.durationMinutes * 60)
                 }
-                // ★ 硬件约束：必须走到机器旁，用蓝牙下发
+                // 仅设备离线时才需要用户靠近用蓝牙兜底
                 StartOutcome.NeedsBle ->
                     _state.update { it.copy(busy = false, step = Step.NeedsBle) }
                 is StartOutcome.Failed ->
