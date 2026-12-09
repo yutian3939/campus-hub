@@ -3,7 +3,19 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 扫码需要相机。ML Kit 纯本地识别，不联网、不上传图片 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- 没有相机的设备也允许安装（可用设备号手输兜底） -->
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera.autofocus"
+        android:required="false" />
+
     <application
+        android:name=".CampusApp"
         android:label="CampusHub"
         android:supportsRtl="true"
         android:theme="@style/Theme.CampusHub">
