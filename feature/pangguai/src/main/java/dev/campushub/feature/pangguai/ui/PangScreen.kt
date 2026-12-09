@@ -26,12 +26,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.campushub.core.ui.component.AmountText
 import dev.campushub.core.ui.component.CampusCard
+import dev.campushub.core.ui.component.CampusTopBar
 import dev.campushub.core.ui.component.EmptyState
 import dev.campushub.core.ui.component.SectionBlock
 import dev.campushub.core.ui.component.StatusBadge
@@ -58,6 +56,10 @@ import dev.campushub.feature.pangguai.domain.DeviceState
  *
  * 结构上是一个"状态机页面"：每个 [Step] 对应一段界面，
  * 不做成多个 Activity，因为支付回来、BLE 回来都要落回同一处。
+ *
+ * 本页**不自带 Scaffold / 底部导航** —— 导航栏由 app 层统一提供，
+ * 否则嵌套 Scaffold 会导致系统栏 inset 被加两次。
+ * [snackbar] 也由外层托管，这样切 tab 时提示不会消失。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,10 +67,10 @@ fun PangScreen(
     viewModel: PangViewModel,
     onScan: () -> Unit,
     onLogout: () -> Unit = {},
+    snackbar: SnackbarHostState,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(state.error) {
         state.error?.let {
@@ -83,26 +85,23 @@ fun PangScreen(
         }
     }
 
-    Scaffold(
-        modifier = modifier,
-        topBar = {
-            TopAppBar(
-                title = { Text("吹风机 · 胖乖生活") },
-                actions = {
-                    if (state.step != Step.Login) {
-                        IconButton(onClick = { viewModel.loadOrders() }) {
-                            Icon(Icons.Default.Refresh, contentDescription = "刷新订单")
-                        }
-                        IconButton(onClick = onLogout) {
-                            Icon(Icons.Default.Logout, contentDescription = "退出登录")
-                        }
+    Column(modifier.fillMaxSize()) {
+        CampusTopBar(
+            title = "吹风机",
+            subtitle = "胖乖生活 · 单账号在线",
+            actions = {
+                if (state.step != Step.Login) {
+                    IconButton(onClick = { viewModel.loadOrders() }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "刷新订单")
                     }
-                },
-            )
-        },
-        snackbarHost = { SnackbarHost(snackbar) },
-    ) { inner ->
-        Box(Modifier.fillMaxSize().padding(inner)) {
+                    IconButton(onClick = onLogout) {
+                        Icon(Icons.Default.Logout, contentDescription = "退出登录")
+                    }
+                }
+            },
+        )
+
+        Box(Modifier.fillMaxSize()) {
             when (state.step) {
                 Step.Login -> LoginPane(
                     state = state,

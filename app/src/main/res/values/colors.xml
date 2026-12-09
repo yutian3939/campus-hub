@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 图标背景：纯色主色，和 UI 的 seed color 保持一致 -->
+<resources>
+    <color name="ic_launcher_background">#007AFF</color>
+</resources>

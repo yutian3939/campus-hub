@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  应用图标前景层。
+
+  设计意图：一个中心节点 + 三条引线 + 三个卫星点，
+  表示「三台设备收进同一个入口」。
+
+  几何（viewpoint 108x108，自适应图标安全区为 18..90）：
+  - 中心 hub 在 (54,54)，r=6
+  - 卫星点在半径 26 的圆周上，角度 -90° / 30° / 150°
+    → (54,28)、(76.52,67)、(31.48,67)，r=5
+  - 引线只画在 hub 边缘与卫星边缘之间，避免粗细不均
+
+  外接框 x∈[26.5,81.5] y∈[23,72]，完全落在安全区内，
+  无论系统裁成圆形、圆角方形还是方角方形都不会切到图形。
+
+  用矢量而非位图：一套资源适配所有密度，且不占包体。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 三条引线 -->
+    <path
+        android:pathData="M54,48 L54,33"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M59.2,57 L72.2,64.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M48.8,57 L35.8,64.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round" />
+
+    <!-- 中心节点 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,48 a6,6 0 1,0 0,12 a6,6 0 1,0 0,-12" />
+
+    <!-- 卫星点 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,23 a5,5 0 1,0 0,10 a5,5 0 1,0 0,-10" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M76.52,62 a5,5 0 1,0 0,10 a5,5 0 1,0 0,-10" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M31.48,62 a5,5 0 1,0 0,10 a5,5 0 1,0 0,-10" />
+</vector>
