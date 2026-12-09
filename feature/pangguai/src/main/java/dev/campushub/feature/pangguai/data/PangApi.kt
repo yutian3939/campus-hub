@@ -1,0 +1,245 @@
+package dev.campushub.feature.pangguai.data
+
+import dev.campushub.feature.pangguai.data.PangClient.Companion.APP_VERSION
+import kotlinx.serialization.json.Json
+
+/**
+ * 具体接口。
+ *
+ * 集中在这里，是为了让"胖乖改了什么"只需要改一个文件就能定位。
+ * 每条都标注了是否需要登录、是否需要签名、是否会触发订单。
+ */
+class PangApi(private val client: PangClient) {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+    }
+
+    // ------------------------------------------------------------ 登录
+
+    /** 发送短信验证码。需要签名（这是唯一带签名的登录相关接口）。 */
+    suspend fun sendSmsCode(phone: String) =
+        client.post(
+            path = "/common/sms/sendCode",
+            form = mapOf("phone" to phone, "template" to "reg"),
+        ) { json.decodeFromString<Any>(it) }
+
+    /**
+     * 手机号 + 验证码换 token。
+     *
+     * 注意：已注册号不校验验证码；未注册号会返回 forceBind=true 且 token 为空。
+     */
+    suspend fun login(phone: String, verify: String) =
+        client.post(
+            path = "/user/reg",
+            form = mapOf(
+                "channel" to "android_app",
+                "phone" to phone,
+                "verify" to verify,
+            ),
+        ) { json.decodeFromString<LoginResult>(it) }
+
+    // ------------------------------------------------------------ 扫码
+
+    /**
+     * 解析设备二维码。★ 需要正确签名，否则一律返回"版本过低"。
+     *
+     * @param field 二维码里的 key：SN / NQT / IMEI。**必须原样传**，
+     *              服务端按字段名查不同的库，改名会返回 4000。
+     */
+    suspend fun scan(field: String, value: String) =
+        client.post(path = "/goods/scan/v2", form = mapOf(field to value)) {
+            json.decodeFromString<ScanResult>(it)
+        }
+
+    // ------------------------------------------------------------ 设备
+
+    /** 设备详情。实测**不需要 token**，也不需要签名。 */
+    suspend fun goodsDetail(goodsId: Long) =
+        client.post(path = "/goods/normal/details", form = mapOf("goodsId" to goodsId.toString())) {
+            json.decodeFromString<GoodsDetail>(it)
+        }
+
+    /** 时长档位。需要登录。 */
+    suspend fun skus(goodsId: Long) =
+        client.post(path = "/goods/normal/skus", form = mapOf("goodsId" to goodsId.toString())) {
+            json.decodeFromString<List<Sku>>(it)
+        }
+
+    // ------------------------------------------------------------ 下单
+
+    /** 预结算，用于确认价格与可用优惠。不产生订单。 */
+    suspend fun previewTrade(
+        goodsId: Long,
+        skuId: Long,
+        amount: Int,
+        shopId: String?,
+    ) {
+        client.postRaw(
+            path = "/trade/preview/v2",
+            form = buildMap {
+                put("items", itemsJson(goodsId, skuId, amount))
+                put("promotions", "[]")
+                put("isAutoSelectPromotion", "0")
+                shopId?.let { put("shopId", it) }
+            },
+        )
+    }
+
+    /**
+     * 真正下单。**一旦成功订单就存在，不付款必须 /order/cancel。**
+     *
+     * `promotions` 传空数组让服务端自动选券，否则容易留下小额未支付单（→ code 2128）。
+     */
+    suspend fun createTrade(
+        goodsId: Long,
+        skuId: Long,
+        amount: Int,
+        shopId: String?,
+    ) = client.post(
+        path = "/trade/create",
+        form = buildMap {
+            put("items", itemsJson(goodsId, skuId, amount))
+            put("promotions", "[]")
+            shopId?.let { put("shopId", it) }
+        },
+    ) { json.decodeFromString<TradeCreated>(it) }
+
+    // ------------------------------------------------------------ 支付
+
+    /** 查设备真实可用的支付渠道。必须先查，否则会拿到空支付串。 */
+    suspend fun availablePayTypes(
+        goodsId: Long,
+        shopId: String?,
+        orgId: Long?,
+        imei: String?,
+        categoryCode: String?,
+    ) = client.post(
+        path = "/pay/ticket/getAvailablePayTypeList",
+        form = buildMap {
+            put("goodsId", goodsId.toString())
+            shopId?.let { put("shopId", it) }
+            orgId?.let { put("orgId", it.toString()) }
+            imei?.let { put("imei", it) }
+            categoryCode?.let { put("categoryCode", it) }
+        },
+    ) { json.decodeFromString<List<PayTypeOption>?>(it) ?: emptyList<PayTypeOption>() }
+
+    /** 取支付参数（原生 orderString / prepay）。 */
+    suspend fun prePay(orderNo: String, payType: Int) =
+        client.post(
+            path = "/pay/unify/prePay",
+            form = mapOf(
+                "orderNo" to orderNo,
+                "payType" to payType.toString(),
+                "returnPath" to "",
+            ),
+        ) { json.decodeFromString<PrePayParam>(it) }
+
+    /** 余额直接扣款，零跳转。payType=2。 */
+    suspend fun payByBalance(orderNo: String) =
+        client.post(
+            path = "/pay/unify/pay",
+            form = mapOf("orderNo" to orderNo, "payType" to "2"),
+        ) { json.decodeFromString<Any>(it) }
+
+    /** 支付结果查询。 */
+    suspend fun payStatus(orderNo: String, payType: Int) =
+        client.post(
+            path = "/order/pay_status",
+            form = mapOf("orderNo" to orderNo, "payType" to payType.toString()),
+        ) { json.decodeFromString<OrderPayStatus>(it) }
+
+    // ------------------------------------------------------------ 启动
+
+    /**
+     * 云端启动设备。
+     *
+     * 只对 `isBluetooth == 0` 的设备有效。返回 messageId 后要轮询 [machineSync]。
+     */
+    suspend fun startOrder(orderNo: String, payType: Int) =
+        client.post(
+            path = "/order/sync",
+            form = mapOf("orderNo" to orderNo, "payType" to payType.toString()),
+        ) { json.decodeFromString<TradeCreated>(it) }
+
+    /** 轮询启动结果，返回 true 表示设备已启动。 */
+    suspend fun machineSync(msgId: String) =
+        client.post(path = "/machine/sync", form = mapOf("msgId" to msgId)) {
+            it.trim().toBooleanStrictOrNull() ?: (it.contains("true"))
+        }
+
+    /**
+     * BLE 设备取启动指令。
+     *
+     * ⚠️ 返回的 bleCmd 格式**尚未验证**（见 docs/protocol/pang-guai.md §9）。
+     * 拿到后需要通过 [dev.campushub.core.ble] 写进 GATT。
+     */
+    suspend fun encryptionCmd(orderNo: String) =
+        client.post(
+            path = "/machine/encryption/cmd",
+            form = mapOf("orderNo" to orderNo),
+        ) { json.decodeFromString<BleCmdResult>(it) }
+
+    /** BLE 下发结果回报。 */
+    suspend fun reportBluetoothSuccess(orderNo: String, success: Boolean) =
+        client.post(
+            path = "/machine/bluetooth/report",
+            form = mapOf(
+                "orderNo" to orderNo,
+                "status" to (if (success) "1" else "0"),
+            ),
+        ) { json.decodeFromString<Any>(it) }
+
+    // ------------------------------------------------------------ 订单
+
+    suspend fun orderDetail(orderId: String) =
+        client.post(path = "/order/detail", form = mapOf("orderId" to orderId)) {
+            json.decodeFromString<OrderItem>(it)
+        }
+
+    suspend fun orderList(page: Int = 1) =
+        client.post(
+            path = "/order/list",
+            form = mapOf("page" to page.toString(), "pageSize" to "20"),
+        ) { json.decodeFromString<List<OrderItem>>(it) }
+
+    suspend fun cancelOrder(orderId: String) =
+        client.post(path = "/order/cancel", form = mapOf("orderId" to orderId)) {
+            json.decodeFromString<Any>(it)
+        }
+
+    // ------------------------------------------------------------ 工具
+
+    /**
+     * 拼 items 参数。
+     * 字段名是服务端约定的，soldType=1 表示按次/按时长售卖。
+     */
+    private fun itemsJson(goodsId: Long, skuId: Long, amount: Int): String =
+        """[{"goodsId":$goodsId,"skuId":$skuId,"soldType":1,"amount":$amount,"num":1}]"""
+
+    companion object {
+        /** 提前暴露版本号，供 UI 显示与诊断。 */
+        val version: String get() = APP_VERSION
+    }
+}
+
+/** 支付渠道选项。 */
+@kotlinx.serialization.Serializable
+data class PayTypeOption(
+    val payType: Int? = null,
+    val payTypeName: String? = null,
+    val defaultFlag: Int? = null,
+)
+
+/** BLE 启动指令。字段名待真机验证。 */
+@kotlinx.serialization.Serializable
+data class BleCmdResult(
+    val bleCmd: String? = null,
+    val cmd: String? = null,
+    val macAddress: String? = null,
+) {
+    val effectiveCmd: String get() = bleCmd ?: cmd.orEmpty()
+}
