@@ -38,9 +38,24 @@ class AppContainer(app: Application) {
     var pangToken: String?
         get() = tokenStore.read(KEY_PANG_TOKEN)
         set(value) {
-            if (value.isNullOrEmpty()) tokenStore.clear(KEY_PANG_TOKEN)
-            else tokenStore.save(KEY_PANG_TOKEN, value)
+            if (value.isNullOrEmpty()) {
+                tokenStore.clear(KEY_PANG_TOKEN)
+            } else {
+                // 存储失败不能影响登录流程：内存里保留一份，
+                // 本次会话仍可用，只是下次启动需要重新登录。
+                tokenStore.save(KEY_PANG_TOKEN, value).onFailure {
+                    lastSecureStoreError = it
+                    android.util.Log.w("CampusHub", "保存登录态失败", it)
+                }
+            }
         }
+
+    /** 上一次安全存储失败的原因，供「关于」页诊断用。 */
+    var lastSecureStoreError: Throwable? = null
+        private set
+
+    /** 安全存储自检，用于排查"登录成功但存不下 token"。 */
+    fun selfTestSecureStore(): Result<Unit> = tokenStore.selfTest()
 
     /** 是否已保存登录态（决定启动时进登录页还是首页）。 */
     val hasPangSession: Boolean get() = !pangToken.isNullOrEmpty()

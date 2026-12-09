@@ -98,6 +98,35 @@ class PangViewModel(
     private var pendingOrderNo: String? = null
     private var pendingPayType: Int? = null
 
+    /**
+     * 启动协程的安全包装。
+     *
+     * `viewModelScope.launch` 里抛出的任何未捕获异常都会直接崩掉 App。
+     * 网络层、序列化、Keystore 都可能抛出预料之外的东西 ——
+     * 用户不该因为一次解析失败就丢掉整个界面（尤其是正在计时的订单）。
+     *
+     * 这里把异常收敛成状态里的错误提示，同时清掉 busy 闸门，
+     * 避免界面卡在「加载中」再也点不动。
+     */
+    private fun launchSafe(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        sendingCode = false,
+                        loggingIn = false,
+                        error = e.message ?: e::class.java.simpleName,
+                    )
+                }
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- 输入
 
     fun onPhoneChange(v: String) = _state.update {
@@ -139,7 +168,7 @@ class PangViewModel(
     fun sendSmsCode() {
         val s = _state.value
         if (!s.canSendCode) return
-        viewModelScope.launch {
+        launchSafe {
             _state.update { it.copy(sendingCode = true, error = null) }
             when (val r = repo.sendSmsCode(s.phone)) {
                 is ApiResult.Ok ->
@@ -157,7 +186,7 @@ class PangViewModel(
     fun login() {
         val s = _state.value
         if (!s.canLogin) return
-        viewModelScope.launch {
+        launchSafe {
             _state.update { it.copy(loggingIn = true, error = null) }
             when (val r = repo.login(s.phone, s.smsCode)) {
                 is LoginOutcome.Success ->
@@ -190,7 +219,7 @@ class PangViewModel(
             _state.update { it.copy(error = "这个二维码里没有设备标识") }
             return
         }
-        viewModelScope.launch {
+        launchSafe {
             _state.update { it.copy(busy = true, error = null) }
             when (val r = repo.resolveDevice(field, value)) {
                 is ApiResult.Ok -> {
@@ -218,7 +247,7 @@ class PangViewModel(
     }
 
     private fun loadSkus(goodsId: Long) {
-        viewModelScope.launch {
+        launchSafe {
             when (val r = repo.loadSkus(goodsId)) {
                 is ApiResult.Ok -> _state.update {
                     it.copy(
@@ -233,7 +262,7 @@ class PangViewModel(
     }
 
     private fun loadPayTypes(dev: DeviceSnapshot) {
-        viewModelScope.launch {
+        launchSafe {
             when (val r = repo.availablePayTypes(dev)) {
                 is ApiResult.Ok -> _state.update {
                     it.copy(
@@ -274,7 +303,7 @@ class PangViewModel(
             return
         }
 
-        viewModelScope.launch {
+        launchSafe {
             _state.update { it.copy(busy = true, error = null) }
 
             val created = repo.createOrder(dev, sku.skuId ?: 0L, s.durationMinutes)
@@ -282,12 +311,12 @@ class PangViewModel(
                 _state.update {
                     it.copy(busy = false, error = describe(created))
                 }
-                return@launch
+                return@launchSafe
             }
             val orderNo = created.data.tradeNo ?: created.data.effectiveOrderId
             if (orderNo.isNullOrBlank()) {
                 _state.update { it.copy(busy = false, error = "下单成功但没拿到订单号") }
-                return@launch
+                return@launchSafe
             }
             pendingOrderNo = orderNo
             pendingPayType = payType
@@ -303,14 +332,14 @@ class PangViewModel(
                     _state.update {
                         it.copy(busy = false, error = describe(paid))
                     }
-                    return@launch
+                    return@launchSafe
                 }
             } else {
                 // 三方支付：取支付串，交给 UI 拉起
                 val param = repo.prePay(orderNo, payType)
                 if (param !is ApiResult.Ok) {
                     _state.update { it.copy(busy = false, error = describe(param)) }
-                    return@launch
+                    return@launchSafe
                 }
                 _state.update {
                     it.copy(
@@ -326,7 +355,7 @@ class PangViewModel(
                 _state.update {
                     it.copy(busy = false, error = "尚未收到支付结果，稍后可点『我已付款』重试")
                 }
-                return@launch
+                return@launchSafe
             }
 
             _state.update { it.copy(busy = false, step = Step.AwaitStart) }
@@ -338,7 +367,7 @@ class PangViewModel(
     fun confirmPaid() {
         val orderNo = pendingOrderNo ?: return
         val payType = pendingPayType ?: return
-        viewModelScope.launch {
+        launchSafe {
             _state.update { it.copy(busy = true, error = null) }
             if (repo.pollPaid(orderNo, payType)) {
                 _state.update { it.copy(busy = false, step = Step.AwaitStart) }
@@ -357,7 +386,7 @@ class PangViewModel(
         val orderNo = pendingOrderNo ?: return
         val payType = pendingPayType ?: return
 
-        viewModelScope.launch {
+        launchSafe {
             _state.update { it.copy(busy = true, error = null) }
             when (val r = repo.start(dev, orderNo, payType)) {
                 StartOutcome.Started -> {
@@ -387,7 +416,7 @@ class PangViewModel(
 
     private fun startCountdown(totalSeconds: Int) {
         _state.update { it.copy(remainingSeconds = totalSeconds) }
-        viewModelScope.launch {
+        launchSafe {
             while (_state.value.remainingSeconds > 0) {
                 delay(1000)
                 _state.update {
@@ -403,7 +432,7 @@ class PangViewModel(
     // ---------------------------------------------------------------- 订单
 
     fun loadOrders() {
-        viewModelScope.launch {
+        launchSafe {
             when (val r = repo.recentOrders()) {
                 is ApiResult.Ok -> _state.update { it.copy(orders = r.data) }
                 else -> Unit
@@ -413,7 +442,7 @@ class PangViewModel(
 
     fun cancelPending() {
         val orderNo = pendingOrderNo ?: return
-        viewModelScope.launch {
+        launchSafe {
             repo.cancelOrder(orderNo)
             pendingOrderNo = null
             pendingPayType = null

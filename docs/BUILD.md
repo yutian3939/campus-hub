@@ -312,5 +312,37 @@ CI 里不跑真机测试，BLE 相关靠人工。
 **Q: 登录后马上掉线**
 胖乖是单 token 制，检查是否同时开了官方 App。见 `docs/protocol/pang-guai.md` §6.2。
 
+**Q: 点登录直接闪退**
+历史原因：Android 13 起 Keystore 禁止调用方自带 IV，
+`Cipher.init(ENCRYPT_MODE, key, GCMParameterSpec(iv))` 会抛
+`InvalidAlgorithmParameterException: Caller-provided IV not permitted`。
+已修复：加密时不给 IV，用 `cipher.iv` 取回；解密时才传 IV。
+
+不登录也能验证存储层：
+
+```bash
+adb shell am start -n dev.campushub/.MainActivity --ez selftest true
+adb logcat -s CampusHub:I     # 期望看到「存储自检通过」
+```
+
 **Q: 接口返回"版本过低"**
 胖乖的签名失败伪装。检查 `token` 为空时是否漏了省略 `&token=`。见 §3.3。
+
+## 10. 真机测试（instrumented）
+
+有些问题只在真机上出现（Keystore、Camera、BLE），JVM 单测覆盖不到：
+
+```bash
+./gradlew :core:secure:connectedDebugAndroidTest
+```
+
+需要 SDK 里有 `platform-tools/adb`。如果本机 SDK 没装 platform-tools，
+把任意可用的 adb 拷进去即可（Gradle 只认 `$ANDROID_HOME/platform-tools/adb`）：
+
+```bash
+mkdir -p "$ANDROID_HOME/platform-tools"
+cp /path/to/adb /path/to/AdbWinApi.dll /path/to/AdbWinUsbApi.dll "$ANDROID_HOME/platform-tools/"
+```
+
+**小米/红米注意**：安装测试包时会弹「USB 安装」确认框，
+设备需解锁并在屏幕上点允许，否则报 `INSTALL_FAILED_USER_RESTRICTED`。

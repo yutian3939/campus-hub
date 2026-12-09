@@ -55,6 +55,20 @@ class MainActivity : ComponentActivity() {
             container.pangToken = it
         }
 
+        // 调试用：不登录也能验证 Keystore 是否正常。
+        //   adb shell am start -n dev.campushub/.MainActivity --ez selftest true
+        // 出现「登录闪退」这类问题时先用它排除存储层。
+        if (intent?.getBooleanExtra(EXTRA_SELFTEST, false) == true) {
+            val result = container.selfTestSecureStore()
+            val msg = if (result.isSuccess) {
+                "存储自检通过"
+            } else {
+                "存储自检失败：${result.exceptionOrNull()?.message}"
+            }
+            android.util.Log.i("CampusHub", msg, result.exceptionOrNull())
+            android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
+        }
+
         setContent {
             CampusHubTheme {
                 Surface(
@@ -69,6 +83,7 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val EXTRA_DEBUG_TOKEN = "pang_token"
+        const val EXTRA_SELFTEST = "selftest"
     }
 }
 
