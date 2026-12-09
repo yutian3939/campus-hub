@@ -25,7 +25,15 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      # 仓库里只有 docs 阶段时 app/ 还没成型，跳过构建
+      # gradlew 的可执行位在 Windows 上提交时容易丢，这里兜底
+      - name: Ensure gradlew is executable
+        run: chmod +x gradlew
+
+      # CI 里没有 local.properties，用环境变量指 SDK
+      - name: Point Gradle at the runner SDK
+        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      # 仓库里只有 docs 阶段时 settings.gradle.kts 还不存在，跳过构建
       - name: Detect android project
         id: probe
         run: |

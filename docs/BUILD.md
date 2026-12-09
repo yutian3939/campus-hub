@@ -37,7 +37,20 @@ app/build/outputs/apk/debug/app-debug.apk
 
 Windows 用 `gradlew.bat`。
 
-### 2.1 如果 Gradle 下载慢
+### 2.1 构建环境踩过的坑（2026-12 实测）
+
+这些都是在真机上验证过的，照着抄能少走弯路：
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `Failed to install build-tools;34.0.0 ... licences not accepted` | AGP 8.7.3 自带默认 build-tools 34，本机只有 35 | 每个 module 显式写 `buildToolsVersion = "35.0.0"` |
+| `Backend Internal error: Couldn't inline method call 'remember'` | feature 模块没应用 Compose 编译器插件 | 加 `id("org.jetbrains.kotlin.plugin.compose")` **并且** `buildFeatures { compose = true }` |
+| `Unresolved reference 'map'`（ApiResult 扩展） | 扩展函数在同包不同文件，需要显式 import | `import dev.campushub.core.net.map` |
+| `Unresolved reference 'Column'`（`@Composable Column.() -> Unit`） | `Column` 是函数不是类型 | 用 `ColumnScope` |
+| `MissingFieldException: goodsId` | 把信封 `{code,msg,data}` 直接当 DTO 解 | 先剥外壳再解 `data`（见 `PangDtoTest.decodeData`） |
+| `coerceInputValues` 对 `0/1 → Boolean` 无效 | kotlinx.serialization 的已知限制 | 自定义 `LenientBoolean` serializer |
+
+### 2.2 如果 Gradle 下载慢
 
 `gradle.properties` 里可以加镜像（默认没加，交给使用者自己决定）：
 
@@ -181,6 +194,34 @@ docs(protocol): 补充 BLE 分包未验证项
 ./gradlew test                       # 所有单测
 ./gradlew :app:connectedDebugAndroidTest   # 设备上的 UI 测试
 ```
+
+### 6.1 现有测试
+
+| 模块 | 测试 | 覆盖 |
+|---|---|---|
+| `core:scan` | `QrRouterTest`（12） | 三张**实拍二维码**的路由与字段提取 |
+| `feature:pangguai` | `PangSignerTest`（10） | 签名拼接规则、固定向量（与 Node 参考实现对拍） |
+| `feature:pangguai` | `PangDtoTest`（11） | 用**实测真实响应**做样本，含异常字段容错 |
+
+跑单个：
+
+```bash
+./gradlew :feature:pangguai:testDebugUnitTest --tests '*PangSignerTest'
+```
+
+### 6.2 协议验证脚本
+
+不装 App 也能验证签名是否还对：
+
+```bash
+node scripts/verify-pang.cjs
+# 带登录态：
+PANG_TOKEN=xxx node scripts/verify-pang.cjs
+```
+
+这个脚本和 Kotlin 实现是**同一套拼接规则**的两份独立实现，
+两边都能过才说明协议理解没跑偏。签名错时服务端只会回"版本过低"，
+光看 App 日志分不清原因。
 
 ## 7. 发布
 
