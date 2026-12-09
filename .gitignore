@@ -1,0 +1,39 @@
+# Gradle
+.gradle/
+build/
+*/build/
+!gradle/wrapper/gradle-wrapper.jar
+local.properties
+keystore.properties
+*.jks
+*.keystore
+captures/
+.navigation/
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.fleet/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Kotlin
+.kotlin/
+
+# 抓包与样本（可能含个人凭据，绝不入库）
+capture/
+captures/
+*.har
+*.pcap
+*.pcapng
+samples/private/
+
+# 日志
+*.log
+logcat*.txt

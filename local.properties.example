@@ -1,0 +1,11 @@
+# 复制为 local.properties 后填写本机路径（该文件已被 .gitignore 忽略）
+#
+# Windows 路径二选一：
+#   sdk.dir=D:/Android/Sdk
+#   sdk.dir=D:\\Android\\Sdk
+#
+# Linux / macOS：
+#   sdk.dir=/home/you/Android/Sdk
+#   sdk.dir=/Users/you/Library/Android/sdk
+
+sdk.dir=D:/Android/Sdk

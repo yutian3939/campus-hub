@@ -1,0 +1,71 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lint & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # 仓库里只有 docs 阶段时 app/ 还没成型，跳过构建
+      - name: Detect android project
+        id: probe
+        run: |
+          if [ -f settings.gradle.kts ] || [ -f settings.gradle ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::暂无 Gradle 工程，跳过构建（规划阶段）"
+          fi
+
+      - name: Unit tests
+        if: steps.probe.outputs.present == 'true'
+        run: ./gradlew test --no-daemon
+
+      - name: Assemble debug
+        if: steps.probe.outputs.present == 'true'
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Upload debug apk
+        if: steps.probe.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: warn
+          retention-days: 14
+
+  docs:
+    name: Docs sanity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check markdown links are relative
+        run: |
+          # 防止文档里出现指向本地绝对路径的链接（如 D:\...）
+          if grep -rn --include='*.md' -E '\]\([A-Za-z]:[\\/]' .; then
+            echo "::error::文档里出现了本地绝对路径链接"
+            exit 1
+          fi
+
+      - name: Python helper syntax
+        run: python3 -m py_compile scripts/redact.py

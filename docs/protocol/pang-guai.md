@@ -1,0 +1,304 @@
+# 胖乖生活 · 吹风机协议
+
+> 目标设备：宿舍楼道共享吹风机（屏显「1号:空闲 2号:空闲」）
+> App 版本：`com.qiekj.user` 1.151.1
+> 证据级别：〔实测〕本机验证（含真实设备数据）/ 〔本地〕APK 静态分析
+
+---
+
+## 1. 基本信息
+
+| 项 | 值 |
+|---|---|
+| 包名 | `com.qiekj.user` |
+| 厂商 | 杭州企鹅科技有限公司（`qiekj.com`） |
+| 加固 | **无**（仅混淆），`dexdump` 可直接读字节码 |
+| API 基地址 | `https://userapi.qiekj.com` |
+| 请求格式 | 表单 POST，`application/x-www-form-urlencoded;charset=UTF-8` |
+| 鉴权 | header `Authorization: <token>` + body `token=<token>` **双份** |
+| 业务签名 | **仅 `/goods/scan/v2` 强制校验** |
+| SSL Pinning | **无**（但有 `network_security_config` 只信系统证书） |
+| 广告 SDK | **15 家** |
+
+---
+
+## 2. 二维码〔实测〕
+
+实物原文：
+
+```
+https://h5.qiekj.com/skip?SN=865403068317270
+```
+
+### 2.1 字段名陷阱
+
+`DeviceCodeParser` 依次尝试 `IMEI` → `NQT` → `SN`，但**服务端按字段名分别查不同的库**：
+
+| 请求体 | 结果 |
+|---|---|
+| `NQT=865403068317270` | `{"code":4000,"msg":"设备未绑定"}` |
+| **`SN=865403068317270`** | **`{"code":0,"msg":"成功"}`** |
+| `IMEI=865403068317270` | `{"code":4000,"msg":"设备未绑定"}` |
+
+**必须原样把二维码里的 key 传回去**，不能统一改名成 `NQT`。
+
+### 2.2 其他形态
+
+| 形态 | 示例 / 说明 |
+|---|---|
+| `SN` | `?SN=<串号>`（本项目设备） |
+| `NQT` | `?Company=qiekj&CommunicateType=1&Ver=4&NQT=<uuid>` |
+| `IMEI` | `?IMEI=<串号>` |
+| apwork | `apwork.cn/scan/qie?<IMEI>` |
+| 中卡机器 | 纯数字串（按 IMEI 处理） |
+
+---
+
+## 3. 签名（★ 实测跑通）
+
+### 3.1 算法
+
+```kotlin
+fun sign(path: String, token: String?, timestampMs: Long, version: String): String {
+    val raw = buildString {
+        append("appSecret=").append(SECRET)
+        append("&channel=android_app")
+        append("&timestamp=").append(timestampMs)
+        if (!token.isNullOrEmpty()) append("&token=").append(token)   // ★ 见坑 1
+        append("&version=").append(version)
+        append("&").append(path)                                       // 带前导斜杠
+    }
+    return sha256Hex(raw)   // 64 位小写 hex
+}
+```
+
+结果放 header `sign`，`timestamp` 同时放 header `timestamp`（13 位毫秒）。
+
+### 3.2 密钥
+
+```
+Base64 : bkZVOXBiRzhZUW9BZTFrRmgrRTdleXJkbFNMZ2x3RUplQTB3d0hCMWo1bz0=
+明文   : nFU9pbG8YQoAe1kFh+E7eyrdlSLglwEJeA0wwHB1j5o=
+```
+
+硬编码在 `com.qiekj.user.http.interceptor.HeadInterceptor` 的静态初始化里，
+base64 解码后作为字段值。
+
+### 3.3 两个坑（都会伪装成「版本过低」）
+
+**坑 1：空 token 时必须整段省略 `&token=`**
+
+```
+✅ 正确（未登录）：...&timestamp=1796819889436&version=1.151.1&/goods/scan/v2
+❌ 错误（多一个空参数）：...&timestamp=...&token=&version=...&/goods/scan/v2
+```
+
+后者签名一定不通过，返回 `{"code":-1,"msg":"版本过低，请升级APP后再使用"}`。
+
+**坑 2：`version` 必须和 header `Version` 完全一致**
+
+不一致同样返回"版本过低"。这个文案**和版本号毫无关系**，是签名失败的统一伪装。
+
+### 3.4 只在哪里需要签名
+
+| 接口 | 是否校验 sign |
+|---|---|
+| `/goods/scan/v2` | ✅ **强制** |
+| `/goods/normal/details` | ❌ 连 token 都不需要 |
+| `/goods/normal/skus` | ❌（但要 token） |
+| `/trade/preview/v2`、`/trade/create` | ❌ |
+| `/pay/ticket/getAvailablePayTypeList`、`/pay/unify/prePay` | ❌ |
+| `/user/info`、`/order/list`、`/shop/outline/v2` | ❌ |
+
+〔本地〕`HeadInterceptor` 里另有一段：仅对 `/goods/shower/unlock`、`/goods/water/unlock`、
+`/trade/create` 追加 `categoryCode` / `imei` / `lat` / `lng` 进签名串——说明这三个是风控敏感接口。
+
+---
+
+## 4. 实测拿到的设备档案
+
+`/goods/scan/v2` 用 `SN` 命中后 → `/goods/normal/details`（**完全不需要 token**）：
+
+```json
+{
+  "goodsId": 1100689508,
+  "name": "4楼右边",
+  "categoryCode": "03",
+  "categoryName": "吹风机",
+  "orgName": "南四栋",
+  "brandName": "武汉科技大学吹风机",
+  "soldState": 1,
+  "payTypes": [1, 2, 6],
+  "payment": "before",
+  "deviceErrorCode": null,
+  "remainTime": 0,
+  "isBluetooth": 1,
+  "isReserve": 1,
+  "supportAppUserFinish": false,
+  "imei": "865403068317270",
+  "deviceId": 51288907,
+  "communication": "serial",
+  "machineId": "202308281615089880000215450428183",
+  "shopId": "202308281610570000015450476602",
+  "orgId": 200082921,
+  "extAttr": "{\"version\": \"2\", \"cardSupport\": false}"
+}
+```
+
+### 4.1 `isBluetooth: 1` 的含义
+
+**起机指令必须经手机蓝牙下发**：
+
+```
+POST /machine/encryption/cmd   → 返回 bleCmd
+        ↓
+BLE 写特征值（分帧）
+        ↓
+POST /machine/bluetooth/report   回传执行结果
+```
+
+配合 `communication: "serial"`，说明这台设备是通过**串口**挂在网关上的，
+蓝牙是它的近场控制通道。
+
+**结论：不能纯远程启动。** 这是硬件设计，不是实现缺陷。
+
+---
+
+## 5. 核心接口
+
+### 5.1 扫码与设备
+
+```
+POST /goods/scan/v2          {SN|NQT|IMEI}          ★ 需签名
+POST /goods/normal/details   {goodsId}              无需 token
+POST /goods/normal/skus      {goodsId}              需 token → 时长档位
+POST /goods/latestUsed
+POST /shop/outline/v2
+```
+
+### 5.2 订单
+
+```
+POST /trade/preview/v2       {items, promotions, isAutoSelectPromotion:0}
+POST /trade/create           {items:[{goodsId,skuId,soldType:1,amount,num}], promotions:[...]}
+                             → {tradeNo, orderId, tradeType}
+POST /order/sync             {orderNo, payType}   → messageId
+POST /machine/sync           {msgId}              轮询至 true
+POST /order/pay_status       {orderNo, payType}
+POST /order/detail           {orderId}            ★ 只认 orderId，不认 orderNo
+POST /order/list
+POST /order/cancel           {orderId}
+```
+
+### 5.3 支付
+
+```
+POST /pay/ticket/getAvailablePayTypeList  {goodsId, shopId, orgId, imei, categoryCode}
+POST /pay/unify/prePay                    {orderNo, payType, returnPath}
+POST /pay/unify/pay                       {orderNo, payType:2}   余额直扣
+POST /pay/payType/allowed
+POST /alipay/signUrl                                          免密签约
+```
+
+`payType` 实测值：
+
+| 值 | 含义 |
+|---|---|
+| 1 | 支付宝 |
+| 2 | 余额 |
+| 3 | 微信 |
+| 6 | 招行 |
+| 13 | 支付宝（`pay/ticket` 返回） |
+| 31 | 微信（`prePay` 要传这个） |
+| 32 | 微信（`pay/ticket` 返回） |
+
+> **坑**：`pay/ticket` 返回的 `13/32` 和 `prePay` 需要的 `31` 不一致。
+> 以 `pay/ticket/getAvailablePayTypeList` 的返回为准，但 `prePay` 时注意映射。
+
+### 5.4 BLE
+
+```
+POST /machine/encryption/cmd       → bleCmd
+POST /machine/bluetooth/report     → 回传结果
+POST /machine/aliIotStatus
+POST /machine/function/listState
+```
+
+---
+
+## 6. 鉴权与登录
+
+### 6.1 短信登录
+
+```
+POST /common/sms/sendCode    {phone, template:'reg'}
+POST /user/reg               {channel:'android_app', phone, verify}
+                             → {code:0, data:{token:"<32位hex>"}}
+```
+
+〔子代理实测〕**已注册手机号不校验验证码**（传 `0000`/`1234` 都能拿到 token）。
+未注册号码返回：
+
+```json
+{"code":0,"data":{"token":null,"forceBind":true,"forcedBindToken":"..."}}
+```
+
+必须绑定微信/支付宝换正式 token。
+
+### 6.2 单 token 制（最大的产品问题）
+
+同一账号重复 `/user/reg` 会返回**不同 token，旧 token 立即失效**。
+
+→ 用户只要打开一次官方 App，本客户端立刻掉线。
+
+**对策**：
+- token 存 Keystore，启动时静默试探，失效则引导重登
+- 首次启动就明确告知「请勿同时使用官方 App」
+- 失败时不要无声重试，要让用户知道发生了什么
+
+---
+
+## 7. 错误码
+
+| code | 含义 | 处理 |
+|---|---|---|
+| 0 | 成功 | — |
+| 2 / 401 | 未登录 / token 失效 | 重登 |
+| -1 | **多半是签名失败**（文案是"版本过低"） | 检查签名串 |
+| 12 | 功能未上线 | 该设备不支持此操作 |
+| 2128 | 有未支付订单 | `data.incompleteOrderId` → 先去 `/order/cancel` |
+| 4000 | 设备未在平台绑定 | 联系商家 |
+| 1012 | 验证码太频繁 | 等待 |
+
+### 7.1 设备状态码 `deviceErrorCode`
+
+| 值 | 含义 |
+|---|---|
+| `null` | **空闲** |
+| `"2"` | 工作中 |
+| `"7"` | 被预约 |
+| `"4204"` | 离线 |
+| `"4107"` / `"4111"` | 故障 / 停用 |
+| `"5023"` | 休息中 |
+| `"-100"` | 连接超时 |
+
+`remainTime > 0` 表示还在运行，值是剩余分钟。
+
+---
+
+## 8. 其他坑
+
+1. `/order/detail` **只认 `orderId`**，传 `orderNo` 永远查不到。
+2. `trade/create` 一旦成功订单就真实存在，不付款必须 `/order/cancel`，不能重复下单。
+3. `promotions` 传 `forbiddenPromotionTypes=""` 让服务端自动选券，否则会留下小额未支付订单（→ 2128）。
+4. 必须先调 `/pay/ticket/getAvailablePayTypeList`，服务端对未开通渠道返回空支付串但不报错。
+5. 微信 `prepayParam` 里不带 appid，拉 `weixin://wap/pay` 要补 `wxd1eab8ed00ec3c5b`。
+
+---
+
+## 9. 未验证项
+
+- [ ] `machine/encryption/cmd` 返回的 `bleCmd` 具体格式与分帧规则
+- [ ] 吹风机设备的 `categoryCode=03` 下 SKU 字段的确切结构（`/goods/normal/skus` 需 token 才能取）
+- [ ] 免密代扣在吹风机业务上是否开通
+- [ ] `machine/boot` / `machine/getStartCmd`（H5 引用但直接请求 404）
