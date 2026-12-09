@@ -1,5 +1,6 @@
 package dev.campushub.feature.pangguai.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +19,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -27,17 +30,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.campushub.core.ui.component.AmountText
@@ -49,6 +56,7 @@ import dev.campushub.core.ui.component.StatusBadge
 import dev.campushub.core.ui.theme.CampusTokens
 import dev.campushub.core.ui.theme.DeviceVisualState
 import dev.campushub.feature.pangguai.data.Sku
+import dev.campushub.feature.pangguai.data.TimeOption
 import dev.campushub.feature.pangguai.domain.DeviceState
 
 /**
@@ -71,6 +79,7 @@ fun PangScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    var showManualInput by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.error) {
         state.error?.let {
@@ -115,10 +124,19 @@ fun PangScreen(
                     title = "扫一下吹风机上的二维码",
                     description = "支持胖乖生活的设备码",
                     action = {
-                        Button(onClick = onScan) {
-                            Icon(Icons.Default.QrCodeScanner, null)
-                            Spacer(Modifier.size(8.dp))
-                            Text("扫码")
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Button(onClick = onScan) {
+                                Icon(Icons.Default.QrCodeScanner, null)
+                                Spacer(Modifier.size(8.dp))
+                                Text("扫码")
+                            }
+                            // 相机坏了 / 码磨损时的兜底。设备上通常印着串号
+                            TextButton(onClick = { showManualInput = true }) {
+                                Text("手动输入设备编号")
+                            }
                         }
                     },
                 )
@@ -131,6 +149,60 @@ fun PangScreen(
             }
         }
     }
+
+    if (showManualInput) {
+        ManualDeviceInputDialog(
+            onDismiss = { showManualInput = false },
+            onConfirm = { code ->
+                showManualInput = false
+                viewModel.onScanned("SN", code)
+            },
+        )
+    }
+}
+
+/**
+ * 手动输入设备编号。
+ *
+ * 场景：相机权限被拒、镜头脏、二维码磨损。
+ * 设备本体上一般印着同样的串号，直接输就行。
+ */
+@Composable
+private fun ManualDeviceInputDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var text by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("输入设备编号") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "设备上印的串号（15 位数字），或直接粘贴二维码里的内容。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.trim() },
+                    singleLine = true,
+                    label = { Text("设备编号") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(text) },
+                enabled = text.isNotBlank(),
+            ) { Text("确定") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }
 
 // ------------------------------------------------------------------ 登录
@@ -309,35 +381,82 @@ private fun ReadyPane(
     onScan: () -> Unit,
 ) {
     SectionBlock {
-        Text("选择时长", style = MaterialTheme.typography.labelLarge)
-
-        if (state.skus.isEmpty()) {
-            // 档位接口需要登录态；没拿到时退化为按分钟选
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                listOf(5, 10, 15, 20).forEach { m ->
-                    OutlinedButton(
-                        onClick = { viewModel.setDuration(m) },
-                        shape = RoundedCornerShape(CampusTokens.RadiusTab),
-                    ) {
-                        Text("$m 分钟")
+        // 口位选择：服务端一个口一个 SKU，name 就是「左边1号」「右边2号」
+        if (state.skus.size > 1) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                state.skus.forEach { sku ->
+                    val on = sku.skuId == state.selectedSku?.skuId
+                    if (on) {
+                        Button(
+                            onClick = { viewModel.selectSku(sku) },
+                            shape = RoundedCornerShape(CampusTokens.RadiusTab),
+                        ) { Text(sku.feature ?: sku.name ?: "口位") }
+                    } else {
+                        OutlinedButton(
+                            onClick = { viewModel.selectSku(sku) },
+                            shape = RoundedCornerShape(CampusTokens.RadiusTab),
+                        ) { Text(sku.feature ?: sku.name ?: "口位") }
                     }
                 }
             }
-            Text(
-                "当前 ${state.durationMinutes} 分钟",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        } else {
-            state.skus.forEach { sku ->
-                SkuRow(
-                    sku = sku,
-                    selected = sku.skuId == state.selectedSku?.skuId,
-                    onClick = { viewModel.selectSku(sku) },
+            Spacer(Modifier.height(4.dp))
+        }
+
+        Text("选择吹风时间", style = MaterialTheme.typography.labelLarge)
+
+        when {
+            state.skuLoading -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text("正在读取档位…", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+
+            // 拿不到就直说，绝不拿假数据顶上
+            state.skuError != null -> {
+                Text(
+                    "档位读取失败：${state.skuError}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                OutlinedButton(
+                    onClick = { state.device?.let { viewModel.loadSkus(it.goodsId) } },
+                    shape = RoundedCornerShape(CampusTokens.RadiusTab),
+                ) { Text("重试") }
+            }
+
+            state.timeOptions.isEmpty() -> {
+                Text(
+                    "这台设备没有返回可用时长",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+
+            else -> state.timeOptions.forEach { opt ->
+                TimeRow(
+                    option = opt,
+                    selected = opt.minutes == state.selectedTime?.minutes,
+                    onClick = { viewModel.selectTime(opt) },
+                )
+            }
+        }
+
+        // 价目表是服务端给的，但最终扣多少以支付页为准；两者不一致时明说
+        val quoted = state.quotedPrice
+        val listed = state.selectedTime?.price
+        if (quoted != null && listed != null &&
+            kotlin.math.abs(quoted - listed) > 0.001
+        ) {
+            Text(
+                "预结算显示 ${formatYuan(quoted)}，与价目表不一致。" +
+                    "实际扣款以支付宝支付页金额为准。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
         }
     }
 
@@ -384,8 +503,10 @@ private fun ReadyPane(
         if (state.busy) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
         } else {
-            val price = state.selectedSku?.price
-            Text(if (price != null) "确认并支付 ¥%.2f".format(price) else "确认并支付")
+            // 按钮上显示价目表的价（和官方一致）；
+            // 服务端预结算若给出不同金额，在下方单独提示，不在这里混用。
+            val listed = state.selectedTime?.price
+            Text(if (listed != null) "确认并支付 ${formatYuan(listed)}" else "确认并支付")
         }
     }
 
@@ -394,29 +515,67 @@ private fun ReadyPane(
     }
 }
 
+/**
+ * 时长档位行。
+ *
+ * 样式对齐官方小程序：一行一个档位，左侧时长、右侧价格，
+ * 选中项加主色描边。用 Surface + Row 而不是 Button，
+ * 因为 Button 的内边距会把「左文字 / 右价格」挤成居中，
+ * 而且选中态需要的是描边而不是填充。
+ */
 @Composable
-private fun SkuRow(sku: Sku, selected: Boolean, onClick: () -> Unit) {
-    val modifier = Modifier.fillMaxWidth()
-    if (selected) {
-        Button(onClick = onClick, modifier = modifier) {
-            SkuRowContent(sku)
-        }
+private fun TimeRow(option: TimeOption, selected: Boolean, onClick: () -> Unit) {
+    val border = if (selected) {
+        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
     } else {
-        OutlinedButton(onClick = onClick, modifier = modifier) {
-            SkuRowContent(sku)
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    }
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(CampusTokens.RadiusTab),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = border,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Schedule,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = "${option.minutes}分钟",
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = formatYuan(option.price),
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+            )
         }
     }
 }
 
-@Composable
-private fun SkuRowContent(sku: Sku) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(sku.name ?: "标准", style = MaterialTheme.typography.bodyLarge)
-        AmountText(sku.price, style = MaterialTheme.typography.bodyLarge)
-    }
+/** 价格展示：1.0 → ¥1，0.8 → ¥0.8。 */
+private fun formatYuan(v: Double?): String {
+    if (v == null) return "—"
+    val rounded = Math.round(v * 100) / 100.0
+    return if (rounded % 1.0 == 0.0) "¥${rounded.toInt()}" else "¥$rounded"
 }
 
 @Composable

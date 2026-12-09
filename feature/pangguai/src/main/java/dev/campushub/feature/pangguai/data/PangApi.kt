@@ -65,6 +65,10 @@ class PangApi(private val client: PangClient) {
     /** 时长档位。需要登录。 */
     suspend fun skus(goodsId: Long) =
         client.post(path = "/goods/normal/skus", form = mapOf("goodsId" to goodsId.toString())) {
+            // 调试用：打印原始 JSON 以确认字段结构（不含 token）
+            if (DEBUG_LOG_SKU) {
+                android.util.Log.d("PangSku", "goodsId=$goodsId raw=$it")
+            }
             json.decodeFromString<List<Sku>>(it)
         }
 
@@ -74,34 +78,36 @@ class PangApi(private val client: PangClient) {
     suspend fun previewTrade(
         goodsId: Long,
         skuId: Long,
-        amount: Int,
+        minutes: Int,
         shopId: String?,
-    ) {
-        client.postRaw(
-            path = "/trade/preview/v2",
-            form = buildMap {
-                put("items", itemsJson(goodsId, skuId, amount))
-                put("promotions", "[]")
-                put("isAutoSelectPromotion", "0")
-                shopId?.let { put("shopId", it) }
-            },
-        )
-    }
+    ): String = client.postRaw(
+        path = "/trade/preview/v2",
+        form = buildMap {
+            put("items", itemsJson(goodsId, skuId, minutes))
+            put("promotions", "[]")
+            put("isAutoSelectPromotion", "0")
+            shopId?.let { put("shopId", it) }
+        },
+    )
 
     /**
      * 真正下单。**一旦成功订单就存在，不付款必须 /order/cancel。**
      *
-     * `promotions` 传空数组让服务端自动选券，否则容易留下小额未支付单（→ code 2128）。
+     * `items` 的格式来自开源实现的实测（`Night-stars-1/wash`）：
+     * 所有字段都是字符串，`amount` 恒为 "1" —— 时长由 skuId 决定，
+     * 不需要再传分钟数。
+     *
+     * `promotions` 传空数组让服务端不套券，避免留下小额未支付单（→ code 2128）。
      */
     suspend fun createTrade(
         goodsId: Long,
         skuId: Long,
-        amount: Int,
+        minutes: Int,
         shopId: String?,
     ) = client.post(
         path = "/trade/create",
         form = buildMap {
-            put("items", itemsJson(goodsId, skuId, amount))
+            put("items", itemsJson(goodsId, skuId, minutes))
             put("promotions", "[]")
             shopId?.let { put("shopId", it) }
         },
@@ -242,14 +248,24 @@ class PangApi(private val client: PangClient) {
 
     /**
      * 拼 items 参数。
-     * 字段名是服务端约定的，soldType=1 表示按次/按时长售卖。
+     *
+     * 字段类型按服务端约定**全是字符串**：
+     * ```
+     * [{"amount":"5","goodsId":"123","num":"1","skuId":"456","soldType":"1"}]
+     * ```
+     *
+     * `amount` 对吹风机表示**选多少分钟**（与 extAttr.perPrice[].time 对齐）。
+     * 洗衣机是固定档位，传 "1" 即可 —— 那边由 skuId 完全决定价格。
      */
-    private fun itemsJson(goodsId: Long, skuId: Long, amount: Int): String =
-        """[{"goodsId":$goodsId,"skuId":$skuId,"soldType":1,"amount":$amount,"num":1}]"""
+    private fun itemsJson(goodsId: Long, skuId: Long, minutes: Int): String =
+        """[{"amount":"$minutes","goodsId":"$goodsId","num":"1","skuId":"$skuId","soldType":"1"}]"""
 
     companion object {
         /** 提前暴露版本号，供 UI 显示与诊断。 */
         val version: String get() = APP_VERSION
+
+        /** 调试开关：打印 SKU 原始 JSON。上线前应为 false。 */
+        var DEBUG_LOG_SKU = false
     }
 }
 

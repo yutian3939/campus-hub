@@ -33,11 +33,27 @@ interface PangRepository {
     /** 查可用支付渠道。 */
     suspend fun availablePayTypes(snapshot: DeviceSnapshot): ApiResult<List<PayTypeOption>>
 
+    /**
+     * 询价。走 `/trade/preview/v2`，**不产生订单**。
+     *
+     * 为什么要单独询价：吹风机的时长-价格表在 `extAttr.perPrice` 里是给
+     * UI 展示用的，服务端真正算钱是按下单参数来的。实测预览会把
+     * 各种 amount 都报成 SKU 牌价，所以最终是否按分钟计价必须
+     * **以服务端报价为准**，不能拿本地表直接当账单。
+     *
+     * 返回 null 表示询价失败（此时退回本地价格表展示，并标注为「预估」）。
+     */
+    suspend fun quote(
+        snapshot: DeviceSnapshot,
+        skuId: Long,
+        minutes: Int,
+    ): Double?
+
     /** 下单。成功即产生真实订单。 */
     suspend fun createOrder(
         snapshot: DeviceSnapshot,
         skuId: Long,
-        amount: Int,
+        minutes: Int,
     ): ApiResult<TradeCreated>
 
     /** 余额直接支付。 */

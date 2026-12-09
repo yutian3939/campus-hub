@@ -2,6 +2,7 @@ package dev.campushub.feature.pangguai
 
 import dev.campushub.feature.pangguai.data.GoodsDetail
 import dev.campushub.feature.pangguai.data.ScanResult
+import dev.campushub.feature.pangguai.data.Sku
 import dev.campushub.feature.pangguai.domain.DeviceState
 import dev.campushub.feature.pangguai.domain.toSnapshot
 import dev.campushub.feature.pangguai.domain.toState
@@ -154,5 +155,73 @@ class PangDtoTest {
         val alt = detailResponse.replace("\"supportAppUserFinish\":false", "\"supportAppUserFinish\":0")
         val d = decodeData<GoodsDetail>(alt)
         assertFalse(d.supportAppUserFinish)
+    }
+
+    // ---------------------------------------------------------------- SKU
+
+    /**
+     * SKU 样本：字段类型按服务端真实返回（price 是**字符串**）。
+     *
+     * 之前把 price 写成 Double，整个列表反序列化失败 → 界面拿不到价格，
+     * 只能退化成硬编码的假时长。这个用例专门守住类型。
+     */
+    private val skusResponse = """
+        {"code":0,"msg":"成功","data":[
+          {"skuId":1054263880,"name":"左边1号","feature":"左边1号吹风机",
+           "price":"1.00","discountPrice":"1.00","unit":"1","stockState":1,
+           "extAttr":"{\"cardSupport\":false,\"amount\":{\"min\":\"0\",\"max\":\"30\",\"step\":\"5\",\"acquiescence\":\"10\"},\"perPrice\":[{\"specId\":0,\"price\":\"0.4\",\"time\":\"2\",\"status\":true},{\"specId\":1,\"price\":\"0.6\",\"time\":\"3\",\"status\":true},{\"specId\":2,\"price\":\"0.8\",\"time\":\"4\",\"status\":true},{\"specId\":3,\"price\":\"1\",\"time\":\"5\",\"status\":true}],\"version\":2}"},
+          {"skuId":1054263881,"name":"右边2号","feature":"右边2号吹风机",
+           "price":"1.00","discountPrice":"1.00","unit":"1","stockState":1,
+           "extAttr":"{\"perPrice\":[{\"specId\":0,\"price\":\"0.4\",\"time\":\"2\",\"status\":true},{\"specId\":3,\"price\":\"1\",\"time\":\"5\",\"status\":true}]}"}
+        ],"t":1796819889436}
+    """.trimIndent()
+
+    @Test
+    fun `解析 SKU 列表`() {
+        val list = decodeData<List<Sku>>(skusResponse)
+        assertEquals(2, list.size)
+        assertEquals("左边1号", list[0].name)
+        assertEquals("左边1号吹风机", list[0].feature)
+        assertEquals(1054263880L, list[0].skuId)
+    }
+
+    @Test
+    fun `price 是字符串也能拿到数值`() {
+        val list = decodeData<List<Sku>>(skusResponse)
+        assertEquals(1.0, list[0].effectivePrice!!, 0.001)
+    }
+
+    @Test
+    fun `从 extAttr 解析出时长档位`() {
+        val list = decodeData<List<Sku>>(skusResponse)
+        val opts = list[0].timeOptions
+        assertEquals(4, opts.size)
+        // 按时间从长到短，和官方展示顺序一致
+        assertEquals(listOf(5, 4, 3, 2), opts.map { it.minutes })
+        assertEquals(listOf(1.0, 0.8, 0.6, 0.4), opts.map { it.price })
+    }
+
+    @Test
+    fun `不同口位的档位各自独立`() {
+        val list = decodeData<List<Sku>>(skusResponse)
+        assertEquals(4, list[0].timeOptions.size)
+        assertEquals(2, list[1].timeOptions.size)
+    }
+
+    @Test
+    fun `feature 用于区分吹风口`() {
+        val list = decodeData<List<Sku>>(skusResponse)
+        assertEquals(listOf("左边1号吹风机", "右边2号吹风机"), list.map { it.feature })
+    }
+
+    @Test
+    fun `extAttr 缺失或损坏时不崩`() {
+        val broken = """{"code":0,"data":[{"skuId":1,"name":"5分钟"}]}"""
+        val list = decodeData<List<Sku>>(broken)
+        assertEquals(null, list[0].effectivePrice)
+        assertTrue("没有 extAttr 应返回空档位", list[0].timeOptions.isEmpty())
+
+        val bad = """{"code":0,"data":[{"skuId":2,"name":"x","extAttr":"not-json"}]}"""
+        assertTrue(decodeData<List<Sku>>(bad)[0].timeOptions.isEmpty())
     }
 }

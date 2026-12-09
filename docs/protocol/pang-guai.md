@@ -253,7 +253,53 @@ POST /alipay/signUrl                                          免密签约
 > **坑**：`pay/ticket` 返回的 `13/32` 和 `prePay` 需要的 `31` 不一致。
 > 以 `pay/ticket/getAvailablePayTypeList` 的返回为准，但 `prePay` 时注意映射。
 
-### 5.4 BLE
+### 5.4 档位与时长（吹风机实测结构）
+
+`/goods/normal/skus` 返回的**一个 SKU 就是一个吹风口**，不是一档时长：
+
+```json
+{"skuId":1054263880,"name":"左边1号","feature":"左边1号吹风机",
+ "price":"1.00","unit":"1","stockState":1,
+ "extAttr":"{\"amount\":{\"min\":\"0\",\"max\":\"30\",\"step\":\"5\",\"acquiescence\":\"10\"},
+             \"perPrice\":[{\"specId\":0,\"price\":\"0.4\",\"time\":\"2\"},
+                          {\"specId\":1,\"price\":\"0.6\",\"time\":\"3\"},
+                          {\"specId\":2,\"price\":\"0.8\",\"time\":\"4\"},
+                          {\"specId\":3,\"price\":\"1\",\"time\":\"5\"}]}"}
+```
+
+要点：
+
+- **`price` 是字符串**（`"1.00"` 不是 `1.0`），类型写错会导致整个列表解析失败，
+  界面拿不到价格——这正是我们踩过的坑。
+- 真正的时长-价格表在 **`extAttr`（JSON 字符串）里的 `perPrice`**，
+  按 `time` 分钟 → `price` 元。
+- `feature` 是口位名（`左边1号吹风机` / `右边2号吹风机`），`name` 是简称。
+- `unit`、`amount.min/max/step/acquiescence` 看起来是通用字段，
+  吹风机实际用 `perPrice` 计价，别拿 `amount` 当分钟数用。
+
+### 5.5 ⚠️ 未确认：分钟数怎么传给服务端
+
+实测 `/trade/preview/v2` 在 `items.amount` 传 1/2/3/4/5、`num` 传 1/5
+的各种组合下，`realPrice` **恒为 SKU 牌价 1.00**，不会变成 0.4/0.6/0.8。
+
+`GoodsItem` 实体字段只有
+`goodsId / skuId / skuName / soldType / amount / originPrice / discountPrice /
+realPrice / skuNameForOther / skuFeature / goodsCategory /
+goodsSubCategoryCommunication / goodsExt`，**没有 specId**，
+`perPrice` 里的 `specId` 在客户端侧没有对应入参。
+
+所以目前**不确定服务端是按 `amount` 当分钟计价，还是统一按 SKU 牌价收**。
+
+当前实现的取舍：
+
+1. 界面按 `perPrice` 展示 4 档时长与价格（数据来自服务端，不编造）
+2. 下单时 `amount` 传所选分钟数（最合理的假设）
+3. **支付前额外调一次 preview**，若 `realPrice` 与价目表不一致，
+   在按钮下方用红字提示「实际扣款以支付宝支付页金额为准」
+4. 首次真机付款建议选最便宜的 2 分钟（¥0.4），付款后对一下账单，
+   就能确定到底是哪种计价
+
+这条一旦确认，把结论补进本节即可，不用改结构。
 
 ```
 POST /machine/encryption/cmd       → bleCmd

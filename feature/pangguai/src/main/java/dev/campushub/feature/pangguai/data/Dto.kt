@@ -7,6 +7,13 @@ import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * 服务端把布尔写成 0/1（甚至 "true"/"1"）。
@@ -115,26 +122,82 @@ data class GoodsDetail(
 /**
  * 吹风机的时长档位。
  *
- * 服务端返回结构在不同品类间不完全一致（`amount` 有时是对象有时是数组），
- * 所以这里用宽松类型 + 自己兜底，避免直接抛反序列化异常。
+ * 字段类型按服务端真实返回定义（2026-12-09 校正）：
+ * - `price` / `discountPrice` 等都是 **字符串**，不是数字。
+ *   之前写成 Double 会导致整个列表反序列化失败 → 界面拿不到价格。
+ * - `feature` 在吹风机上可能表示吹风口（左边的 1 号 / 右边 2 号）。
  */
 @Serializable
 data class Sku(
     val skuId: Long? = null,
     val name: String? = null,
-    val price: Double? = null,
-    /** 单位：分钟 / 次 */
+    /** 口位标识，例如「左边1号吹风机」 */
+    val feature: String? = null,
+    /** 牌价（字符串），吹风机上通常是该口的最高价 */
+    val price: String? = null,
+    val vipDiscountPrice: String? = null,
+    val discountPrice: String? = null,
+    val vipDiscount: String? = null,
+    val discount: String? = null,
     val unit: String? = null,
-    val amount: SkuAmount? = null,
-    val soldType: Int? = null,
-)
+    /** 库存/售卖状态，吹风机实测 1 */
+    val stockState: Int? = null,
+    /**
+     * 扩展属性，**本身是 JSON 字符串**。
+     *
+     * 吹风机的时长档位就藏在这里：
+     * ```json
+     * {"amount":{"min":"0","max":"30","step":"5","acquiescence":"10"},
+     *  "perPrice":[{"specId":0,"price":"0.4","time":"2"}, ...]}
+     * ```
+     * 外层 price 只是最高价，真正可选的时长要读 perPrice。
+     */
+    val extAttr: String? = null,
+) {
+    /** 解析出来的时长档位，按时间**从长到短**（和官方一致）。 */
+    val timeOptions: List<TimeOption>
+        get() = runCatching {
+            val root = Json.parseToJsonElement(extAttr ?: return emptyList()).jsonObject
+            val arr = root["perPrice"]?.jsonArray ?: return emptyList()
+            arr.mapNotNull { el ->
+                val o = el.jsonObject
+                val price = o["price"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+                val time = o["time"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                    ?: o["time"]?.jsonPrimitive?.intOrNull
+                val specId = o["specId"]?.jsonPrimitive?.intOrNull
+                if (price == null || time == null) null
+                else TimeOption(
+                    specId = specId,
+                    minutes = time,
+                    price = price,
+                    enabled = o["status"]?.jsonPrimitive?.booleanOrNull ?: true,
+                )
+            }.sortedByDescending { it.minutes }
+        }.getOrDefault(emptyList())
 
-@Serializable
-data class SkuAmount(
-    val min: Double? = null,
-    val max: Double? = null,
-    val step: Double? = null,
-    val acquired: Double? = null,
+    val effectivePrice: Double?
+        get() = parsePrice(discountPrice) ?: parsePrice(price)
+
+    val displayPrice: Double?
+        get() = parsePrice(price)
+
+    val isDiscounted: Boolean
+        get() {
+            val p = parsePrice(price) ?: return false
+            val d = parsePrice(discountPrice) ?: return false
+            return d < p
+        }
+
+    private fun parsePrice(raw: String?): Double? =
+        raw?.trim()?.takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+}
+
+/** `extAttr.perPrice` 里的一项：选多少分钟、多少钱。 */
+data class TimeOption(
+    val specId: Int?,
+    val minutes: Int,
+    val price: Double,
+    val enabled: Boolean,
 )
 
 // ---------------------------------------------------------------- 订单

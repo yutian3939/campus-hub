@@ -72,15 +72,21 @@ class PangViewModelTest {
             ApiResult.Ok<DeviceSnapshot>(buildSnapshot(bleDevice))
 
         override suspend fun loadSkus(goodsId: Long): ApiResult<List<Sku>> =
-            ApiResult.Ok(listOf(Sku(skuId = 1L, name = "10 分钟", price = 1.5)))
+            ApiResult.Ok(listOf(Sku(skuId = 1L, name = "5分钟", price = "1", discountPrice = "1")))
 
         override suspend fun availablePayTypes(snapshot: DeviceSnapshot): ApiResult<List<PayTypeOption>> =
             ApiResult.Ok(listOf(PayTypeOption(payType = 1, payTypeName = "支付宝")))
 
+        override suspend fun quote(
+            snapshot: DeviceSnapshot,
+            skuId: Long,
+            minutes: Int,
+        ): Double? = 1.0
+
         override suspend fun createOrder(
             snapshot: DeviceSnapshot,
             skuId: Long,
-            amount: Int,
+            minutes: Int,
         ): ApiResult<TradeCreated> {
             createOrderCalls++
             return ApiResult.Ok(TradeCreated(tradeNo = "T$createOrderCalls", id = "O$createOrderCalls"))

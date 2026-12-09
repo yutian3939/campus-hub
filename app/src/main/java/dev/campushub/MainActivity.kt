@@ -22,6 +22,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -31,7 +32,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
+
 import dev.campushub.core.scan.QrScannerScreen
 import dev.campushub.core.scan.ScannedCode
 import dev.campushub.core.scan.Vendor
@@ -55,6 +59,64 @@ class MainActivity : ComponentActivity() {
             container.pangToken = it
         }
 
+        // 调试用：直接按设备编号跑一遍「扫码 → 详情 → 档位」，结果打日志。
+        //   adb shell am start -n dev.campushub/.MainActivity --es probe_sn 865403068317270
+        // 用来在没有相机的情况下核对服务端返回结构，不影响正常流程。
+        intent?.getStringExtra(EXTRA_PROBE_SN)?.takeIf { it.isNotBlank() }?.let { sn ->
+            lifecycleScope.launch {
+                val repo = container.pangRepository
+                when (val res = repo.resolveDevice("SN", sn)) {
+                    is dev.campushub.core.net.ApiResult.Ok -> {
+                        val s = res.data
+                        android.util.Log.i(
+                            "PangProbe",
+                            "device: goodsId=${s.goodsId} name=${s.name} state=${s.state} " +
+                                "ble=${s.needsBle} tradeMain=${s.tradeMain} shopId=${s.shopId}",
+                        )
+                        val skus = repo.loadSkus(s.goodsId)
+                        android.util.Log.i("PangProbe", "skus: $skus")
+                        // 再用 preview 探下单参数（preview 不产生订单）
+                        val client = dev.campushub.feature.pangguai.data.PangClient(
+                            tokenProvider = { container.pangToken },
+                        )
+                        if (skus is dev.campushub.core.net.ApiResult.Ok) {
+                            skus.data.firstOrNull()?.let { sku ->
+                                // 穷举几种可能的「选时长」参数形态，看哪种能让
+                                // realPrice 从 1.00 变成 0.4/0.6/0.8。
+                                // 全部打 /trade/preview/v2 —— 不产生订单。
+                                val variants = listOf(
+                                    "amount=5" to """[{"amount":"5","goodsId":"${s.goodsId}","num":"1","skuId":"${sku.skuId}","soldType":"1"}]""",
+                                    "amount=5,num=5" to """[{"amount":"5","goodsId":"${s.goodsId}","num":"5","skuId":"${sku.skuId}","soldType":"1"}]""",
+                                    "amount=1,num=5" to """[{"amount":"1","goodsId":"${s.goodsId}","num":"5","skuId":"${sku.skuId}","soldType":"1"}]""",
+                                    "amount=1" to """[{"amount":"1","goodsId":"${s.goodsId}","num":"1","skuId":"${sku.skuId}","soldType":"1"}]""",
+                                )
+                                variants.forEach { (label, items) ->
+                                    val raw = runCatching {
+                                        client.postRaw(
+                                            "/trade/preview/v2",
+                                            mapOf(
+                                                "items" to items,
+                                                "promotions" to "[]",
+                                                "isAutoSelectPromotion" to "0",
+                                                "shopId" to (s.shopId ?: ""),
+                                            ),
+                                        )
+                                    }.getOrElse { "ERR $it" }
+                                    val price = Regex("\"realPrice\":\"([^\"]+)\"")
+                                        .find(raw)?.groupValues?.getOrNull(1)
+                                    android.util.Log.i(
+                                        "PangVariant",
+                                        "$label -> realPrice=$price",
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    else -> android.util.Log.e("PangProbe", "resolve failed: $res")
+                }
+            }
+        }
+
         // 调试用：不登录也能验证 Keystore 是否正常。
         //   adb shell am start -n dev.campushub/.MainActivity --ez selftest true
         // 出现「登录闪退」这类问题时先用它排除存储层。
@@ -75,7 +137,11 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    AppRoot(container)
+                    AppRoot(
+                        container = container,
+                        // 调试用：带 probe_sn 启动时直接落到设备页，方便无相机核对界面
+                        initialSn = intent?.getStringExtra(EXTRA_PROBE_SN)?.takeIf { it.isNotBlank() },
+                    )
                 }
             }
         }
@@ -84,6 +150,7 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val EXTRA_DEBUG_TOKEN = "pang_token"
         const val EXTRA_SELFTEST = "selftest"
+        const val EXTRA_PROBE_SN = "probe_sn"
     }
 }
 
@@ -94,7 +161,7 @@ class MainActivity : ComponentActivity() {
  * 嵌套 Scaffold 会把系统栏 inset 加两次，底部按钮会被顶飞。
  */
 @Composable
-private fun AppRoot(container: AppContainer) {
+private fun AppRoot(container: AppContainer, initialSn: String? = null) {
     var tab by remember { mutableIntStateOf(DEFAULT_TAB) }
     var scanning by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
@@ -109,6 +176,14 @@ private fun AppRoot(container: AppContainer) {
                 ) as T
         },
     )
+
+    // 调试入口：带设备号启动时自动加载一次
+    LaunchedEffect(initialSn) {
+        if (!initialSn.isNullOrBlank()) {
+            tab = TAB_PANG
+            pangVm.onScanned("SN", initialSn)
+        }
+    }
 
     val items = remember {
         listOf(

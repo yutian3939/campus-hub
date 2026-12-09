@@ -6,6 +6,7 @@ import dev.campushub.core.net.ApiResult
 import dev.campushub.feature.pangguai.data.OrderItem
 import dev.campushub.feature.pangguai.data.PayTypeOption
 import dev.campushub.feature.pangguai.data.Sku
+import dev.campushub.feature.pangguai.data.TimeOption
 import dev.campushub.feature.pangguai.domain.DeviceSnapshot
 import dev.campushub.feature.pangguai.domain.DeviceState
 import dev.campushub.feature.pangguai.domain.LoginOutcome
@@ -35,9 +36,17 @@ data class PangUiState(
     val notice: String? = null,
 
     val device: DeviceSnapshot? = null,
+    /** 口位列表（吹风机每台机器有 1~2 个口，每个口是一个 SKU） */
     val skus: List<Sku> = emptyList(),
+    val skuLoading: Boolean = false,
+    val skuError: String? = null,
+    /** 当前选中的口位 */
     val selectedSku: Sku? = null,
-    val durationMinutes: Int = 10,
+    /** 当前选中的时长档位（来自该口的 extAttr.perPrice） */
+    val selectedTime: TimeOption? = null,
+    /** 服务端询价结果（preview 的 realPrice）；null 表示还没问到或问失败 */
+    val quotedPrice: Double? = null,
+    val quoting: Boolean = false,
     val payTypes: List<PayTypeOption> = emptyList(),
     val selectedPayType: Int? = null,
 
@@ -48,6 +57,9 @@ data class PangUiState(
 ) {
     val canSendCode: Boolean get() = phone.length == 11 && !sendingCode && !loggingIn
     val canLogin: Boolean get() = phone.length == 11 && smsCode.length >= 4 && !loggingIn
+
+    /** 当前口位可选的时长档位。 */
+    val timeOptions: List<TimeOption> get() = selectedSku?.timeOptions.orEmpty()
 }
 
 sealed interface Step {
@@ -246,17 +258,43 @@ class PangViewModel(
         }
     }
 
-    private fun loadSkus(goodsId: Long) {
+    /**
+     * 加载时长档位。
+     *
+     * 之前这里失败是静默忽略的，结果界面拿不到价格就退化成硬编码的
+     * 「5/10/15/20 分钟」——用户看到的时长和真实设备对不上。
+     * 现在失败会把原因摆出来，宁可显示"加载失败"也不要假数据。
+     */
+    fun loadSkus(goodsId: Long) {
         launchSafe {
+            _state.update { it.copy(skuLoading = true, skuError = null) }
             when (val r = repo.loadSkus(goodsId)) {
-                is ApiResult.Ok -> _state.update {
+                is ApiResult.Ok -> {
+                    val list = r.data
+                    val first = list.firstOrNull()
+                    _state.update {
+                        it.copy(
+                            skuLoading = false,
+                            skuError = null,
+                            skus = list,
+                            selectedSku = first,
+                            // 官方默认落在最长时长，这里保持一致
+                            selectedTime = first?.timeOptions?.firstOrNull(),
+                        )
+                    }
+                    refreshQuote()
+                }
+                is ApiResult.ApiError -> _state.update {
+                    it.copy(skuLoading = false, skuError = r.message, skus = emptyList(), selectedSku = null)
+                }
+                is ApiResult.NetError -> _state.update {
                     it.copy(
-                        skus = r.data,
-                        selectedSku = r.data.firstOrNull(),
+                        skuLoading = false,
+                        skuError = r.cause.message ?: "档位加载失败",
+                        skus = emptyList(),
+                        selectedSku = null,
                     )
                 }
-                // 档位拿不到不算致命 —— 可能这台设备走的是固定时长
-                else -> Unit
             }
         }
     }
@@ -275,13 +313,46 @@ class PangViewModel(
         }
     }
 
-    fun selectSku(sku: Sku) = _state.update { it.copy(selectedSku = sku) }
+    /**
+     * 选口位（左边 1 号 / 右边 2 号）。
+     * 换口后时长档位重新从该口的 perPrice 里取，默认落在最长档。
+     */
+    fun selectSku(sku: Sku) {
+        _state.update { st ->
+            st.copy(
+                selectedSku = sku,
+                selectedTime = sku.timeOptions.firstOrNull(),
+                quotedPrice = null,
+            )
+        }
+        refreshQuote()
+    }
+
+    /** 选时长。 */
+    fun selectTime(option: TimeOption) {
+        _state.update { it.copy(selectedTime = option, quotedPrice = null) }
+        refreshQuote()
+    }
+
+    /**
+     * 向服务端询价。
+     *
+     * 本地价格表只是展示用；真正的账要看 preview 返回的 realPrice。
+     * 问不到就把 quotedPrice 留空，UI 会退回本地价并标注「预估」。
+     */
+    private fun refreshQuote() {
+        val s = _state.value
+        val dev = s.device ?: return
+        val sku = s.selectedSku ?: return
+        val time = s.selectedTime ?: return
+        launchSafe {
+            _state.update { it.copy(quoting = true) }
+            val price = repo.quote(dev, sku.skuId ?: 0L, time.minutes)
+            _state.update { it.copy(quoting = false, quotedPrice = price) }
+        }
+    }
 
     fun selectPayType(t: Int) = _state.update { it.copy(selectedPayType = t) }
-
-    fun setDuration(minutes: Int) = _state.update {
-        it.copy(durationMinutes = minutes.coerceIn(1, 60))
-    }
 
     // ---------------------------------------------------------------- 下单 + 支付
 
@@ -306,7 +377,7 @@ class PangViewModel(
         launchSafe {
             _state.update { it.copy(busy = true, error = null) }
 
-            val created = repo.createOrder(dev, sku.skuId ?: 0L, s.durationMinutes)
+            val created = repo.createOrder(dev, sku.skuId ?: 0L, s.selectedTime?.minutes ?: DEFAULT_MINUTES)
             if (created !is ApiResult.Ok) {
                 _state.update {
                     it.copy(busy = false, error = describe(created))
@@ -385,6 +456,8 @@ class PangViewModel(
         val dev = s.device ?: return
         val orderNo = pendingOrderNo ?: return
         val payType = pendingPayType ?: return
+        // 时长以所选档位为准，不要再用界面上的临时值
+        val minutes = s.selectedTime?.minutes ?: DEFAULT_MINUTES
 
         launchSafe {
             _state.update { it.copy(busy = true, error = null) }
@@ -393,7 +466,7 @@ class PangViewModel(
                     _state.update {
                         it.copy(busy = false, step = Step.Running)
                     }
-                    startCountdown(s.durationMinutes * 60)
+                    startCountdown(minutes * 60)
                 }
                 // 仅设备离线时才需要用户靠近用蓝牙兜底
                 StartOutcome.NeedsBle ->
@@ -476,5 +549,8 @@ class PangViewModel(
         const val PAY_TYPE_ALIPAY = 1
         const val PAY_TYPE_BALANCE = 2
         const val PAY_TYPE_WECHAT = 3
+
+        /** 档位里解析不出分钟数时的兜底。 */
+        const val DEFAULT_MINUTES = 5
     }
 }

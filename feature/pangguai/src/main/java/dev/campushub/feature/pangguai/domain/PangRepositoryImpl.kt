@@ -78,14 +78,35 @@ class PangRepositoryImpl(
             categoryCode = snapshot.raw.categoryCode,
         ).map { it.ifEmpty { DEFAULT_PAY_TYPES } }
 
+    /**
+     * 询价。解析 preview 响应里的 `realPrice`。
+     *
+     * 只做一件事：告诉 UI「按当前选择，服务端认为要收多少钱」。
+     * 解析不出来就返回 null，由 UI 退回本地价格表并标注为预估。
+     */
+    override suspend fun quote(
+        snapshot: DeviceSnapshot,
+        skuId: Long,
+        minutes: Int,
+    ): Double? = runCatching {
+        val raw = api.previewTrade(
+            goodsId = snapshot.goodsId,
+            skuId = skuId,
+            minutes = minutes,
+            shopId = snapshot.shopId,
+        )
+        Regex("\"realPrice\":\"([0-9.]+)\"").find(raw)
+            ?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+    }.getOrNull()
+
     override suspend fun createOrder(
         snapshot: DeviceSnapshot,
         skuId: Long,
-        amount: Int,
+        minutes: Int,
     ): ApiResult<TradeCreated> = api.createTrade(
         goodsId = snapshot.goodsId,
         skuId = skuId,
-        amount = amount,
+        minutes = minutes,
         shopId = snapshot.shopId,
     )
 
