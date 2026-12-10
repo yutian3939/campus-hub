@@ -468,17 +468,30 @@ private fun ReadyPane(
             }
         }
 
-        // 价目表是服务端给的，但最终扣多少以支付页为准；两者不一致时明说
+        // 询价接口（/trade/preview/v2）**不认时长**：下单项里没地方塞 perPrice.specId，
+        // 所以它永远只返回这个口位的基准价（Sku.price），不会变成 0.4/0.6/0.8。
+        // 这是接口的已知行为，不是异常 —— 之前每到非最贵档就弹红字，等于天天误报。
+        // 只有返回值和「价目表」「口位基准价」都对不上时才说明真出了问题。
         val quoted = state.quotedPrice
         val listed = state.selectedTime?.price
-        if (quoted != null && listed != null &&
+        val base = state.selectedSku?.effectivePrice
+        val previewMismatch = quoted != null && listed != null &&
             kotlin.math.abs(quoted - listed) > 0.001
-        ) {
-            Text(
-                "预结算显示 ${formatYuan(quoted)}，与价目表不一致。" +
+        val previewBroken = previewMismatch &&
+            (base == null || kotlin.math.abs(quoted - base) > 0.001)
+
+        when {
+            previewBroken -> Text(
+                "预结算返回 ${formatYuan(quoted)}，与价目表 ${formatYuan(listed)} 都对不上。" +
                     "实际扣款以支付宝支付页金额为准。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
+            )
+            // 选了比牌价便宜的档位，询价只能按牌价估 —— 说清楚，但不用红字
+            previewMismatch -> Text(
+                "实际扣款金额以支付宝支付页为准。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
