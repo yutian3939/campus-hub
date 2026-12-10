@@ -29,6 +29,9 @@ class AppContainer(app: Application) {
 
     private val tokenStore = SecureTokenStore(app)
 
+    /** 外观偏好（深浅色）。不含任何敏感信息。 */
+    val themePrefs = ThemePrefs(app)
+
     /**
      * 胖乖的登录态。单 token 制，只存一份。
      *

@@ -2,20 +2,21 @@ package dev.campushub
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Air
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.LocalLaundryService
-import androidx.compose.material.icons.outlined.WaterDrop
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -23,27 +24,30 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.launch
-
 import dev.campushub.core.scan.QrScannerScreen
-import dev.campushub.core.scan.ScannedCode
 import dev.campushub.core.scan.Vendor
 import dev.campushub.core.ui.component.DockItem
 import dev.campushub.core.ui.component.NavigationDock
 import dev.campushub.core.ui.theme.CampusHubTheme
 import dev.campushub.feature.pangguai.ui.PangScreen
 import dev.campushub.feature.pangguai.ui.PangViewModel
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -132,7 +136,24 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            CampusHubTheme {
+            // 主题偏好存 SharedPreferences，读写都是同步的，首帧就能拿对配色
+            var themeMode by remember { mutableStateOf(container.themePrefs.mode) }
+            val dark = when (themeMode) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+
+            // 状态栏图标的明暗要跟着「应用内」的深浅走，不是跟着系统走。
+            // 否则强制深色时系统仍按浅色给深色图标，时间电量直接看不见。
+            val view = LocalView.current
+            SideEffect {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !dark
+                controller.isAppearanceLightNavigationBars = !dark
+            }
+
+            CampusHubTheme(darkTheme = dark) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
@@ -141,6 +162,11 @@ class MainActivity : ComponentActivity() {
                         container = container,
                         // 调试用：带 probe_sn 启动时直接落到设备页，方便无相机核对界面
                         initialSn = intent?.getStringExtra(EXTRA_PROBE_SN)?.takeIf { it.isNotBlank() },
+                        themeMode = themeMode,
+                        onThemeMode = {
+                            themeMode = it
+                            container.themePrefs.mode = it
+                        },
                     )
                 }
             }
@@ -155,16 +181,37 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * 四个页签：三个平台 + 关于。
+ * 当前显示哪一屏。
+ *
+ * 只有两层的极浅导航：底部三栏 + 一层的设备页。
+ * 不值得为它上 Navigation Compose —— 那需要把底栏、返回栈、
+ * ViewModel 作用域都重新对齐一遍，收益不够。
+ */
+private sealed interface Screen {
+    data class Tab(val index: Int) : Screen
+    data class Vendor(val entry: VendorEntry) : Screen
+}
+
+/**
+ * 应用骨架：底部三栏（主页 / 设置 / 关于）+ 从主页进入的设备页。
  *
  * 导航栏由这里统一提供，各页面不再自带 Scaffold ——
  * 嵌套 Scaffold 会把系统栏 inset 加两次，底部按钮会被顶飞。
+ * 设备页隐藏底栏（返回键在标题栏里），把高度让给设备信息。
  */
 @Composable
-private fun AppRoot(container: AppContainer, initialSn: String? = null) {
-    var tab by remember { mutableIntStateOf(DEFAULT_TAB) }
+private fun AppRoot(
+    container: AppContainer,
+    initialSn: String? = null,
+    themeMode: ThemeMode,
+    onThemeMode: (ThemeMode) -> Unit,
+) {
+    var tab by rememberSaveable { mutableIntStateOf(TAB_HOME) }
+    var vendorKey by rememberSaveable { mutableStateOf<String?>(null) }
     var scanning by remember { mutableStateOf(false) }
+    var manualEntry by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     val pangVm: PangViewModel = viewModel(
         factory = object : ViewModelProvider.Factory {
@@ -180,23 +227,28 @@ private fun AppRoot(container: AppContainer, initialSn: String? = null) {
     // 调试入口：带设备号启动时自动加载一次
     LaunchedEffect(initialSn) {
         if (!initialSn.isNullOrBlank()) {
-            tab = TAB_PANG
+            vendorKey = VendorEntry.PANGGUAI.key
             pangVm.onScanned("SN", initialSn)
         }
     }
 
+    val vendor = VendorEntry.fromKey(vendorKey)
+
+    // 设备页是按「层级」打开的，返回键应该退回主页而不是退出 App
+    BackHandler(enabled = vendor != null) { vendorKey = null }
+
     val items = remember {
         listOf(
-            DockItem(Icons.Outlined.LocalLaundryService, "洗衣机", available = false),
-            DockItem(Icons.Outlined.WaterDrop, "饮水机", available = false),
-            DockItem(Icons.Outlined.Air, "吹风机", available = true),
-            DockItem(Icons.Outlined.Info, "关于", available = true),
+            DockItem(Icons.Outlined.Home, "主页"),
+            DockItem(Icons.Outlined.Settings, "设置"),
+            DockItem(Icons.Outlined.Info, "关于"),
         )
     }
 
-    // 这里不用「内容 padding 预留高度」的做法 —— 那需要猜胶囊高度，
-    // 换台机器、换字体大小就会翻车。改成让导航栏参与布局：
-    // Content 占 weight(1f)，导航栏自然贴在它下面。
+    val screen: Screen = vendor?.let { Screen.Vendor(it) } ?: Screen.Tab(tab)
+
+    // 导航栏参与布局：Content 占 weight(1f)，导航栏自然贴在它下面。
+    // 用「内容预留高度」的办法需要猜胶囊高度，换机型/改字体就翻车。
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = MaterialTheme.colorScheme.background,
@@ -207,53 +259,87 @@ private fun AppRoot(container: AppContainer, initialSn: String? = null) {
                 .padding(inner),
         ) {
             Crossfade(
-                targetState = tab,
+                targetState = screen,
                 animationSpec = tween(180),
-                label = "tab",
-                modifier = Modifier.fillMaxWidth().weight(1f),
-            ) { index ->
-                when (index) {
-                    TAB_UJING -> UjingScreen()
-                    TAB_HUI798 -> Hui798Screen()
-                    TAB_PANG -> PangScreen(
-                        viewModel = pangVm,
-                        onScan = { scanning = true },
-                        onLogout = {
-                            container.logoutPang()
-                            pangVm.onLoggedOut()
-                        },
-                        snackbar = snackbar,
-                    )
-                    TAB_ABOUT -> AboutScreen(
-                        onLogout = {
-                            container.logoutPang()
-                            pangVm.onLoggedOut()
-                        },
-                    )
+                label = "screen",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) { target ->
+                when (target) {
+                    is Screen.Tab -> when (target.index) {
+                        TAB_HOME -> HomeScreen(
+                            onOpenVendor = { vendorKey = it.key },
+                            onScan = { scanning = true },
+                        )
+
+                        TAB_SETTINGS -> SettingsScreen(
+                            themeMode = themeMode,
+                            onThemeMode = onThemeMode,
+                            pangLoggedIn = container.hasPangSession,
+                            onLogout = {
+                                container.logoutPang()
+                                pangVm.onLoggedOut()
+                            },
+                            onManualInput = {
+                                manualEntry = true
+                                vendorKey = VendorEntry.PANGGUAI.key
+                            },
+                        )
+
+                        else -> AboutScreen()
+                    }
+
+                    is Screen.Vendor -> when (target.entry) {
+                        VendorEntry.UJING -> UjingScreen(onBack = { vendorKey = null })
+                        VendorEntry.HUI798 -> Hui798Screen(onBack = { vendorKey = null })
+                        VendorEntry.PANGGUAI -> PangScreen(
+                            viewModel = pangVm,
+                            onBack = { vendorKey = null },
+                            onScan = { scanning = true },
+                            onLogout = {
+                                container.logoutPang()
+                                pangVm.onLoggedOut()
+                            },
+                            snackbar = snackbar,
+                            openManualInput = manualEntry,
+                            onManualInputOpened = { manualEntry = false },
+                        )
+                    }
                 }
             }
 
-            NavigationDock(
-                items = items,
-                selectedIndex = tab,
-                onSelect = { tab = it },
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .padding(bottom = 10.dp),
-            )
+            if (vendor == null) {
+                NavigationDock(
+                    items = items,
+                    selectedIndex = tab,
+                    onSelect = { tab = it },
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .padding(bottom = 10.dp),
+                )
+            }
         }
 
         if (scanning) {
             QrScannerScreen(
                 onResult = { code ->
-                    // 扫到哪家的码就切到哪一栏，用户不用自己找
-                    tab = when (code.vendor) {
-                        Vendor.UJING -> TAB_UJING
-                        Vendor.HUI798 -> TAB_HUI798
-                        else -> TAB_PANG
-                    }
-                    handleScanned(code, pangVm)
                     scanning = false
+                    // 扫到哪家的码就进哪一屏，用户不用自己找
+                    when (code.vendor) {
+                        Vendor.PANGGUAI -> {
+                            vendorKey = VendorEntry.PANGGUAI.key
+                            // 兜底：码里没带 key 时按裸串号处理（部分卡片机器如此）
+                            pangVm.onScanned(code.field ?: "SN", code.value ?: code.raw)
+                        }
+                        Vendor.UJING -> vendorKey = VendorEntry.UJING.key
+                        Vendor.HUI798 -> vendorKey = VendorEntry.HUI798.key
+                        Vendor.UNKNOWN -> scope.launch {
+                            snackbar.showSnackbar(
+                                "无法识别这个二维码，可以在设置里手动输入设备编号",
+                            )
+                        }
+                    }
                 },
                 onCancel = { scanning = false },
             )
@@ -261,27 +347,6 @@ private fun AppRoot(container: AppContainer, initialSn: String? = null) {
     }
 }
 
-private const val TAB_UJING = 0
-private const val TAB_HUI798 = 1
-private const val TAB_PANG = 2
-private const val TAB_ABOUT = 3
-
-/** 默认落在吹风机 —— 目前唯一能用的模块。 */
-private const val DEFAULT_TAB = TAB_PANG
-
-/**
- * 扫码结果分发。
- *
- * 胖乖的码交给 ViewModel；另外两家的码给出明确提示而不是静默失败。
- */
-private fun handleScanned(code: ScannedCode, pangVm: PangViewModel) {
-    when (code.vendor) {
-        Vendor.PANGGUAI -> {
-            // 兜底：码里没带 key 时按裸串号处理（部分中卡机器如此）
-            pangVm.onScanned(code.field ?: "SN", code.value ?: code.raw)
-        }
-        Vendor.UJING -> pangVm.onUnsupportedVendor("U净洗衣机")
-        Vendor.HUI798 -> pangVm.onUnsupportedVendor("慧生活798 饮水机")
-        Vendor.UNKNOWN -> pangVm.onUnsupportedVendor("无法识别的二维码")
-    }
-}
+private const val TAB_HOME = 0
+private const val TAB_SETTINGS = 1
+private const val TAB_ABOUT = 2

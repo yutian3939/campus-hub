@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -22,6 +23,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import dev.campushub.core.ui.theme.CampusTokens
 
 /** 底部导航的一项。 */
@@ -152,6 +155,7 @@ private fun DockTab(
 fun CampusTopBar(
     title: String,
     subtitle: String? = null,
+    onBack: (() -> Unit)? = null,
     actions: @Composable (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -159,13 +163,23 @@ fun CampusTopBar(
         modifier = modifier
             .fillMaxWidth()
             .padding(
-                start = CampusTokens.SpacingPage,
+                // 有返回键时左侧收窄：图标按钮本身带 48dp 触摸区，
+                // 再按 20dp 留白就会显得标题被推得太靠右
+                start = if (onBack != null) 6.dp else CampusTokens.SpacingPage,
                 end = CampusTokens.SpacingPage,
                 top = 16.dp,
                 bottom = 8.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (onBack != null) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回",
+                )
+            }
+        }
         Column(Modifier.weight(1f)) {
             Text(
                 text = title,

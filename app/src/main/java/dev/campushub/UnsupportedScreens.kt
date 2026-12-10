@@ -2,6 +2,7 @@ package dev.campushub
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -22,12 +23,13 @@ import dev.campushub.core.ui.theme.CampusTokens
  * 让协作者一眼知道「已经摸到哪、还差什么」。
  */
 @Composable
-fun UjingScreen(modifier: Modifier = Modifier) {
+fun UjingScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxSize()) {
-        CampusTopBar(title = "洗衣机", subtitle = "U净")
+        CampusTopBar(title = "洗衣机", subtitle = "U净", onBack = onBack)
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 24.dp),
         ) {
@@ -56,12 +58,13 @@ fun UjingScreen(modifier: Modifier = Modifier) {
  * 慧生活798（饮水机）占位页。
  */
 @Composable
-fun Hui798Screen(modifier: Modifier = Modifier) {
+fun Hui798Screen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxSize()) {
-        CampusTopBar(title = "饮水机", subtitle = "慧生活798")
+        CampusTopBar(title = "饮水机", subtitle = "慧生活798", onBack = onBack)
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 24.dp),
         ) {

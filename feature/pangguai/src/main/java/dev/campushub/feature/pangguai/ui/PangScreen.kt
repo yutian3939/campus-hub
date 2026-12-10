@@ -73,13 +73,24 @@ import dev.campushub.feature.pangguai.domain.DeviceState
 @Composable
 fun PangScreen(
     viewModel: PangViewModel,
+    onBack: () -> Unit,
     onScan: () -> Unit,
     onLogout: () -> Unit = {},
     snackbar: SnackbarHostState,
+    /** 从设置页「手动输入设备编号」进来时，直接把输入框弹出来 */
+    openManualInput: Boolean = false,
+    onManualInputOpened: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var showManualInput by remember { mutableStateOf(false) }
+
+    LaunchedEffect(openManualInput) {
+        if (openManualInput) {
+            showManualInput = true
+            onManualInputOpened()
+        }
+    }
 
     LaunchedEffect(state.error) {
         state.error?.let {
@@ -98,6 +109,7 @@ fun PangScreen(
         CampusTopBar(
             title = "吹风机",
             subtitle = "胖乖生活 · 单账号在线",
+            onBack = onBack,
             actions = {
                 if (state.step != Step.Login) {
                     IconButton(onClick = { viewModel.loadOrders() }) {
@@ -110,7 +122,12 @@ fun PangScreen(
             },
         )
 
-        Box(Modifier.fillMaxSize()) {
+        // weight 而不是 fillMaxSize：TopBar 之外的高度才是它的可用空间
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
             when (state.step) {
                 Step.Login -> LoginPane(
                     state = state,
@@ -120,26 +137,32 @@ fun PangScreen(
                     onLogin = viewModel::login,
                 )
 
-                Step.Idle -> EmptyState(
-                    title = "扫一下吹风机上的二维码",
-                    description = "支持胖乖生活的设备码",
-                    action = {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Button(onClick = onScan) {
-                                Icon(Icons.Default.QrCodeScanner, null)
-                                Spacer(Modifier.size(8.dp))
-                                Text("扫码")
+                // 空态居中显示：贴着标题放会显得像加载没完成
+                Step.Idle -> Box(
+                    Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    EmptyState(
+                        title = "扫一下吹风机上的二维码",
+                        description = "支持胖乖生活的设备码",
+                        action = {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Button(onClick = onScan) {
+                                    Icon(Icons.Default.QrCodeScanner, null)
+                                    Spacer(Modifier.size(8.dp))
+                                    Text("扫码")
+                                }
+                                // 相机坏了 / 码磨损时的兜底。设备上通常印着串号
+                                TextButton(onClick = { showManualInput = true }) {
+                                    Text("手动输入设备编号")
+                                }
                             }
-                            // 相机坏了 / 码磨损时的兜底。设备上通常印着串号
-                            TextButton(onClick = { showManualInput = true }) {
-                                Text("手动输入设备编号")
-                            }
-                        }
-                    },
-                )
+                        },
+                    )
+                }
 
                 else -> DevicePane(
                     state = state,

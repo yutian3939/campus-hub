@@ -3,6 +3,7 @@ package dev.campushub
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -26,16 +27,15 @@ import dev.campushub.core.ui.theme.CampusTokens
  * 用户装的是非官方客户端，有权知道自己在用什么。
  */
 @Composable
-fun AboutScreen(
-    onLogout: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+fun AboutScreen(modifier: Modifier = Modifier) {
     Column(modifier.fillMaxSize()) {
         CampusTopBar(title = "关于", subtitle = "CampusHub")
 
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                // weight 而不是 fillMaxSize：后者按整列高度量，底部会被裁掉
+                .weight(1f)
+                .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = CampusTokens.SpacingPage)
                 .padding(bottom = 24.dp),
@@ -87,15 +87,6 @@ fun AboutScreen(
                     title = "慧生活798",
                     value = "未接入",
                     description = "饮水机 · 协议已调研",
-                )
-            }
-
-            SectionBlock {
-                Text("账号", style = MaterialTheme.typography.labelLarge)
-                SettingRow(
-                    title = "退出登录",
-                    description = "清除本机保存的登录状态",
-                    onClick = onLogout,
                 )
             }
 

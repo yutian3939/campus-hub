@@ -38,7 +38,9 @@ fun CampusCard(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(CampusTokens.RadiusCard),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
+        // 不能用 tonalElevation：M3 会把主色混进 surface，
+        // 白卡会变成一层淡蓝，和首页不带 elevation 的卡片对不上。
+        tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
         Column(
